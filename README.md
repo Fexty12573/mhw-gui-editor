@@ -36,12 +36,18 @@ File > Open > Select a .gui file
 - A texture viewer and parameter editor
 
 # Building
-Install the following packages using [vcpkg](https://github.com/microsoft/vcpkg/):
-```
-./vcpkg install imgui[core,dx11-binding,win32-binding,docking-experimental] fmt spdlog --triplet=x64-windows-static
-```
+Dependencies are managed with a [vcpkg manifest](vcpkg.json) (pinned with a `builtin-baseline`), so there is nothing to
+install by hand. You need:
+- Visual Studio with the C++ desktop workload (the project uses the `v145` toolset)
+- [vcpkg](https://github.com/microsoft/vcpkg/) with `VCPKG_ROOT` pointing at it and MSBuild integration enabled once
+  (`vcpkg integrate install`). Visual Studio's bundled vcpkg works as well.
 
-Then build the project in Visual Studio.
+Then open `mhw-gui-editor.sln` and build (x64 Debug/Release). The first build installs the packages into `vcpkg_installed/`
+(a few minutes), later builds reuse them. From a command line:
+```
+msbuild mhw-gui-editor.sln -p:Configuration=Release -p:Platform=x64
+```
+To update the dependencies, bump `builtin-baseline` in `vcpkg.json` (`vcpkg x-update-baseline`).
 
 # Todo
 - [ ] Allow editing the rest of the GUI properties

@@ -350,3 +350,5 @@ MigrationBackup/
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
 /mhw-gui-editor/imgui.ini
+corpus/
+vcpkg_installed/

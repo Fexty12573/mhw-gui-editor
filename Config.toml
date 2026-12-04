@@ -1,0 +1,13 @@
+[General]
+ArcfsDirectory = ''
+ChunkDirectory = ''
+NativeDirectory = ''
+Theme = ''
+
+[Optimization.AllowMultipleReferences]
+KV128 = false
+KV32 = false
+KV8 = false
+
+[Utility]
+AutoAdjustKeyFrames = false

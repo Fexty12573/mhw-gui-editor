@@ -6,7 +6,7 @@ void GUIEditor::render_texture_viewer() const {
     if (m_selected_texture != -1 && m_selected_texture < m_file.m_textures.size()) {
         const auto& tex = m_file.m_textures[m_selected_texture];
         if (tex.RenderTexture.is_valid()) {
-            ImGui::Image(tex.RenderTexture.get_view().Get(), ImVec2{ static_cast<float>(tex.Width), static_cast<float>(tex.Height) });
+            ImGui::Image(to_imgui_texture(tex.RenderTexture),ImVec2{ static_cast<float>(tex.Width), static_cast<float>(tex.Height) });
             if (ImGui::IsItemHovered()) {
                 const ImVec2 pos = ImGui::GetWindowPos();
                 const ImVec2 padding = ImGui::GetStyle().WindowPadding;

@@ -95,7 +95,8 @@ ImGuiStyle ImThemeManager::read_theme(const std::filesystem::path& path) {
     style.LogSliderDeadzone = general["LogSliderDeadzone"].value_or(m_default_style.LogSliderDeadzone);
     style.TabRounding = general["TabRounding"].value_or(m_default_style.TabRounding);
     style.TabBorderSize = general["TabBorderSize"].value_or(m_default_style.TabBorderSize);
-    style.TabMinWidthForCloseButton = general["TabMinWidthForCloseButton"].value_or(m_default_style.TabMinWidthForCloseButton);
+    // Renamed in imgui 1.91.9, the theme files keep the old key
+    style.TabCloseButtonMinWidthUnselected = general["TabMinWidthForCloseButton"].value_or(m_default_style.TabCloseButtonMinWidthUnselected);
     style.ColorButtonPosition = general["ColorButtonPosition"].value_or(m_default_style.ColorButtonPosition);
 
     style.ButtonTextAlign = read_vec2(general, "ButtonTextAlign", m_default_style.ButtonTextAlign);
