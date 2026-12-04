@@ -76,6 +76,32 @@ public:
 
     void erase_keys(u32 index, u32 count = 1, bool update_indices = true);
 
+	// Sets the `Index` member of every animation / object / sequence / ... to its position in the file
+	void update_indices();
+
+	// Read access to the parsed data
+	[[nodiscard]] u32 get_attr() const { return m_attr; }
+	[[nodiscard]] time_t get_revision_time() const { return m_revision_time; }
+	[[nodiscard]] u32 get_start_instance_index() const { return m_start_instance_index; }
+
+	[[nodiscard]] const std::vector<GUIAnimation>& animations() const { return m_animations; }
+	[[nodiscard]] const std::vector<GUISequence>& sequences() const { return m_sequences; }
+	[[nodiscard]] const std::vector<GUIObject>& objects() const { return m_objects; }
+	[[nodiscard]] const std::vector<GUIObjectSequence>& object_sequences() const { return m_obj_sequences; }
+	[[nodiscard]] const std::vector<GUIInitParam>& init_params() const { return m_init_params; }
+	[[nodiscard]] std::vector<GUIInitParam>& init_params() { return m_init_params; }
+	[[nodiscard]] const std::vector<GUIParam>& params() const { return m_params; }
+	[[nodiscard]] const std::vector<GUIKey>& keys() const { return m_keys; }
+	[[nodiscard]] const std::vector<GUIInstance>& instances() const { return m_instances; }
+	[[nodiscard]] const std::vector<GUIFlow>& flows() const { return m_flows; }
+	[[nodiscard]] const std::vector<GUIFlowProcess>& flow_processes() const { return m_flow_processes; }
+	[[nodiscard]] const std::vector<GUITexture>& textures() const { return m_textures; }
+	[[nodiscard]] const std::vector<std::shared_ptr<GUIFontFilter>>& font_filters() const { return m_font_filters; }
+	[[nodiscard]] const std::vector<GUIMessage>& messages() const { return m_messages; }
+	[[nodiscard]] const std::vector<GUIResource>& resources() const { return m_resources; }
+	[[nodiscard]] const std::vector<GUIGeneralResource>& general_resources() const { return m_general_resources; }
+	[[nodiscard]] const std::vector<GUIVertex>& vertices() const { return m_vertices; }
+
     template<class T> [[nodiscard]] u32 get_unused_id(const std::vector<T>& vec) const {
         return std::ranges::max_element(vec, [](const T& a, const T& b) { return a.ID < b.ID; })->ID + 1;
     }

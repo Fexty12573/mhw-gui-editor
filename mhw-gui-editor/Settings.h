@@ -6,9 +6,11 @@
 struct Settings {
     static constexpr const char* const DEFAULT_SETTINGS_FILE = "Config.toml";
 
-    Settings();
+    // The editor creates a default Config.toml in the working directory if there is none, tools that only read the settings
+    // pass false.
+    explicit Settings(bool create_default_file = true);
 
-    bool load();
+    bool load(const std::string& file = DEFAULT_SETTINGS_FILE);
     bool save();
 
     std::string ChunkPath;
@@ -16,10 +18,10 @@ struct Settings {
     std::string ArcfsPath;
     std::string Theme;
 
-    bool AllowMultipleKV8References;
-    bool AllowMultipleKV32References;
-    bool AllowMultipleKV128References;
+    bool AllowMultipleKV8References = false;
+    bool AllowMultipleKV32References = false;
+    bool AllowMultipleKV128References = false;
 
-    bool AutoAdjustKeyFrames;
+    bool AutoAdjustKeyFrames = false;
 };
 

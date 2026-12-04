@@ -4,17 +4,17 @@
 #include <filesystem>
 #include <toml++/toml.h>
 
-Settings::Settings() {
-    if (!std::filesystem::exists(DEFAULT_SETTINGS_FILE)) {
+Settings::Settings(bool create_default_file) {
+    if (create_default_file && !std::filesystem::exists(DEFAULT_SETTINGS_FILE)) {
         save();
     }
 }
 
-bool Settings::load() {
+bool Settings::load(const std::string& file) {
     toml::parse_result result;
 
     try {
-        result = toml::parse_file(DEFAULT_SETTINGS_FILE);
+        result = toml::parse_file(file);
     } catch (const toml::parse_error&) {
         return false;
     }

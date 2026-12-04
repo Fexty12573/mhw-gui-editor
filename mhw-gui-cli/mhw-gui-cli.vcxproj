@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{3be886cc-0b8c-445e-9018-199895778811}</ProjectGuid>
+    <RootNamespace>mhwguicli</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <!-- Dependencies are declared in vcpkg.json (repo root) and installed into vcpkg_installed/ by the build -->
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <TargetName>mhw-gui-cli</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Label="Vcpkg" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <VcpkgUseStatic>true</VcpkgUseStatic>
+    <VcpkgTriplet>x64-windows-static</VcpkgTriplet>
+  </PropertyGroup>
+  <PropertyGroup Label="Vcpkg" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <VcpkgUseStatic>true</VcpkgUseStatic>
+    <VcpkgTriplet>x64-windows-static</VcpkgTriplet>
+  </PropertyGroup>
+  <!-- The model, texture and preview code is shared with the editor (mhw-gui-editor/), only the UI is left out -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpplatest</LanguageStandard>
+      <DisableSpecificWarnings>28251</DisableSpecificWarnings>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\mhw-gui-editor;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>$(CoreLibraryDependencies);%(AdditionalDependencies);d3d11.lib;dxgi.lib;dxguid.lib;$(MSBuildThisFileDirectory)..\mhw-gui-editor\tegra_swizzle\tegra_swizzle.dll.lib</AdditionalDependencies>
+    </Link>
+    <PostBuildEvent>
+      <Command>copy "$(MSBuildThisFileDirectory)..\mhw-gui-editor\tegra_swizzle\tegra_swizzle.dll" "$(TargetDir)tegra_swizzle.dll"</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_SILENCE_CXX23_ALIGNED_STORAGE_DEPRECATION_WARNING;GUI_FILE_ANALYSIS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;_SILENCE_CXX23_ALIGNED_STORAGE_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\mhw-gui-editor\BinaryReader.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\BinaryWriter.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\DDSTextureLoader.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIAnimation.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIExtendData.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIFile.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIFlow.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIFlowProcess.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIFontFilter.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIGeneralResource.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIInitParam.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIInstance.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIKey.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIMessage.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIObject.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIObjectSequence.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIParam.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIPreview.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIResource.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUISequence.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUITexture.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIVertex.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\HrException.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\Sampler.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\Settings.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\StringBuffer.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\Texture.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\pch.cpp">
+      <PrecompiledHeader>Create</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="Console.cpp" />
+    <ClCompile Include="Main.cpp" />
+    <ClCompile Include="Common.cpp" />
+    <ClCompile Include="Json.cpp" />
+    <ClCompile Include="Offscreen.cpp" />
+    <ClCompile Include="CmdInfo.cpp" />
+    <ClCompile Include="CmdDump.cpp" />
+    <ClCompile Include="CmdRender.cpp" />
+    <ClCompile Include="CmdSet.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Common.h" />
+    <ClInclude Include="Json.h" />
+    <ClInclude Include="Offscreen.h" />
+    <ClInclude Include="Commands.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

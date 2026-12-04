@@ -8,6 +8,23 @@
 
 GUIFile::GUIFile() = default;
 
+void GUIFile::update_indices() {
+    const auto set_indices = [](auto& list) {
+        for (auto i = 0u; i < list.size(); ++i) {
+            list[i].Index = i;
+        }
+    };
+
+    set_indices(m_animations);
+    set_indices(m_objects);
+    set_indices(m_sequences);
+    set_indices(m_obj_sequences);
+    set_indices(m_init_params);
+    set_indices(m_params);
+    set_indices(m_instances);
+    set_indices(m_keys);
+}
+
 void GUIFile::load_from(BinaryReader& stream) {
     m_animations.clear();
     m_sequences.clear();

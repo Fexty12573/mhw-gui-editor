@@ -45,9 +45,22 @@ install by hand. You need:
 Then open `mhw-gui-editor.sln` and build (x64 Debug/Release). The first build installs the packages into `vcpkg_installed/`
 (a few minutes), later builds reuse them. From a command line:
 ```
-msbuild mhw-gui-editor.sln -p:Configuration=Release -p:Platform=x64
+msbuild mhw-gui-editor.sln -p:Configuration=Release -p:Platform=x64 -m:1
 ```
+The solution has two projects: the editor (`MHW-GUIEditor.exe`) and the command line tool (`mhw-gui-cli.exe`, see below).
 To update the dependencies, bump `builtin-baseline` in `vcpkg.json` (`vcpkg x-update-baseline`).
+
+# Command line tool
+`mhw-gui-cli` works on the same code as the editor but needs no window: it can print summaries and the object tree of a file,
+dump everything as JSON, change init params, and render the preview of an animation to a PNG. It is meant for scripts and for
+checking changes without opening the editor.
+```
+mhw-gui-cli info   corpus/ui/title/title.gui --chunk corpus
+mhw-gui-cli tree   corpus/ui/title/title.gui --animation title
+mhw-gui-cli render corpus/ui/title/title.gui --instance a_title --chunk corpus --fit -o title.png
+mhw-gui-cli set    corpus/ui/title/title.gui object:1.PosX=-400 -o title_mod.gui
+```
+See [docs/cli.md](docs/cli.md) for all commands and options.
 
 # Todo
 - [ ] Allow editing the rest of the GUI properties

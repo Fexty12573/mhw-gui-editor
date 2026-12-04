@@ -2,6 +2,7 @@
 
 #include "Editor.h"
 #include "GUIFile.h"
+#include "GUIPreview.h"
 #include "Settings.h"
 
 #include "imgui-notify/imgui_notify.h"
@@ -32,71 +33,11 @@ struct ParamValidationResult {
     }
 };
 
-// ImGui's ImTextureID is an integer (ImU64) by default, the renderer backend casts it back to the shader resource view
-[[nodiscard]] inline ImTextureID to_imgui_texture(const Texture& texture) {
-	return reinterpret_cast<ImTextureID>(texture.get_view().Get());
-}
-
-// 2D affine transform in the engine's row-vector convention: p' = p * M.
-// X / Y are the images of the local X / Y axes (rows 0 and 1 of the engine's 4x4 matrix), T is the translation (row 3).
-struct PreviewTransform {
-	ImVec2 X = { 1, 0 };
-	ImVec2 Y = { 0, 1 };
-	ImVec2 T = { 0, 0 };
-
-	[[nodiscard]] ImVec2 apply(ImVec2 p) const {
-		return { p.x * X.x + p.y * Y.x + T.x, p.x * X.y + p.y * Y.y + T.y };
-	}
-};
-
 struct AnimationPreviewContext {
 	// MHGU preview only (accumulated position / scale)
 	ImVec2 Offset;
 	ImVec2 Scale;
 	ImVec4 Tint;
-
-	// MHW preview only
-	PreviewTransform World = {};	// object -> view space (view origin = top left of the preview)
-	ImVec2 Origin = { 0, 0 };		// screen position of the view origin
-	int Depth = 0;					// nesting depth, guards against corrupt (looping) object trees
-};
-
-// Sampler / blend state override for a run of preview draw calls. Instances are owned by the GUIEditor and live as long as
-// it does, so ImDrawList callbacks can safely point at them. apply() / restore() are executed from ImDrawList callbacks.
-struct PreviewRenderState {
-	ID3D11DeviceContext* Context = nullptr;
-	Microsoft::WRL::ComPtr<ID3D11SamplerState> Sampler;	// override, null = keep current
-	Microsoft::WRL::ComPtr<ID3D11BlendState> Blend;		// override, null = keep current
-
-	Microsoft::WRL::ComPtr<ID3D11SamplerState> SavedSampler;
-	Microsoft::WRL::ComPtr<ID3D11BlendState> SavedBlend;
-	FLOAT SavedBlendFactor[4] = {};
-	UINT SavedSampleMask = 0xFFFFFFFF;
-
-	void apply() {
-		if (Sampler) {
-			Context->PSGetSamplers(0, 1, SavedSampler.ReleaseAndGetAddressOf());
-			Context->PSSetSamplers(0, 1, Sampler.GetAddressOf());
-		}
-
-		if (Blend) {
-			const FLOAT factor[4] = { 1, 1, 1, 1 };
-			Context->OMGetBlendState(SavedBlend.ReleaseAndGetAddressOf(), SavedBlendFactor, &SavedSampleMask);
-			Context->OMSetBlendState(Blend.Get(), factor, 0xFFFFFFFF);
-		}
-	}
-
-	void restore() {
-		if (Sampler) {
-			Context->PSSetSamplers(0, 1, SavedSampler.GetAddressOf());
-			SavedSampler.Reset();
-		}
-
-		if (Blend) {
-			Context->OMSetBlendState(SavedBlend.Get(), SavedBlendFactor, SavedSampleMask);
-			SavedBlend.Reset();
-		}
-	}
 };
 
 inline bool operator&(PopupType a, PopupType b) {
@@ -150,14 +91,6 @@ private:
 	// MHGU preview (accumulates position / scale). Draws `obj` and, recursively, its siblings and children.
 	void render_object_preview(const GUIObject& obj, AnimationPreviewContext ctx);
 
-	// MHW preview (full 2D transform stack, see docs/mhw-gui-preview-notes.md). Draws the object chain starting at
-	// `first_object_index` (that object, then its siblings), recursing into children and same-file child animations.
-	// `anim_stack` holds the IDs of the animations currently being drawn and prevents ChildAnimationRoot cycles.
-	void render_object_chain_preview_mhw(s32 first_object_index, const AnimationPreviewContext& parent_ctx, std::vector<u32>& anim_stack);
-	void render_object_preview_mhw(const GUIObject& obj, const AnimationPreviewContext& parent_ctx, std::vector<u32>& anim_stack);
-
-	[[nodiscard]] PreviewRenderState* get_preview_render_state(SamplerMode sampler, BlendState blend);
-
     [[nodiscard]] ParamValidationResult is_valid_param(ParamType type, const std::string& name, ObjectType source_object) const;
 	void update_indices();
 
@@ -177,7 +110,7 @@ private:
     std::filesystem::path m_file_path;
 
     std::vector<std::unique_ptr<DrawCallbackData>> m_draw_callback_data;
-    std::map<u32, std::unique_ptr<PreviewRenderState>> m_preview_render_states;
+    std::unique_ptr<GUIPreviewRenderer> m_preview_renderer; // MHW preview, created on first use
 
 	bool m_first_render = true;
 	bool m_animation_editor_first = true;

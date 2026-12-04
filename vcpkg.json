@@ -16,6 +16,8 @@
     "fmt",
     "nlohmann-json",
     "spdlog",
-    "tomlplusplus"
+    "tomlplusplus",
+    "argparse",
+    "stb"
   ]
 }

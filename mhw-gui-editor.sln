@@ -5,6 +5,8 @@ VisualStudioVersion = 17.4.33110.190
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mhw-gui-editor", "mhw-gui-editor\mhw-gui-editor.vcxproj", "{25873F17-CE92-4E9B-BBE0-684AF283AF10}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mhw-gui-cli", "mhw-gui-cli\mhw-gui-cli.vcxproj", "{3BE886CC-0B8C-445E-9018-199895778811}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -21,6 +23,12 @@ Global
 		{25873F17-CE92-4E9B-BBE0-684AF283AF10}.Release|x64.Build.0 = Release|x64
 		{25873F17-CE92-4E9B-BBE0-684AF283AF10}.Release|x86.ActiveCfg = Release|Win32
 		{25873F17-CE92-4E9B-BBE0-684AF283AF10}.Release|x86.Build.0 = Release|Win32
+		{3BE886CC-0B8C-445E-9018-199895778811}.Debug|x64.ActiveCfg = Debug|x64
+		{3BE886CC-0B8C-445E-9018-199895778811}.Debug|x64.Build.0 = Debug|x64
+		{3BE886CC-0B8C-445E-9018-199895778811}.Debug|x86.ActiveCfg = Debug|x64
+		{3BE886CC-0B8C-445E-9018-199895778811}.Release|x64.ActiveCfg = Release|x64
+		{3BE886CC-0B8C-445E-9018-199895778811}.Release|x64.Build.0 = Release|x64
+		{3BE886CC-0B8C-445E-9018-199895778811}.Release|x86.ActiveCfg = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

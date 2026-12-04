@@ -139,20 +139,7 @@ ParamValidationResult GUIEditor::is_valid_param(ParamType type, const std::strin
 }
 
 void GUIEditor::update_indices() {
-    auto update_indices = [this](auto& list) {
-        for (auto i = 0u; i < list.size(); ++i) {
-            list[i].Index = i;
-        }
-    };
-
-    update_indices(m_file.m_animations);
-    update_indices(m_file.m_objects);
-    update_indices(m_file.m_sequences);
-    update_indices(m_file.m_obj_sequences);
-    update_indices(m_file.m_init_params);
-    update_indices(m_file.m_params);
-    update_indices(m_file.m_instances);
-    update_indices(m_file.m_keys);
+    m_file.update_indices();
 }
 
 void GUIEditor::open_animation_editor() {
