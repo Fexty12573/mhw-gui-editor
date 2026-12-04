@@ -133,7 +133,7 @@ void GUIEditor::render_object_preview(const GUIObject& obj, AnimationPreviewCont
     case ObjectType::cGUIObjColorAdjust: {
         const auto param = m_file.find_init_param(obj, "ColorScale");
         if (param) {
-            ctx.Tint = ImVec4{
+            ctx.Tint = ctx.Tint * ImVec4{
                 param->ValueVector.x,
                 param->ValueVector.y,
                 param->ValueVector.z,

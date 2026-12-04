@@ -215,7 +215,7 @@ void GUIEditor::render_texture_set_preview(const GUIObject& obj, const GUIInitPa
                         }
                     }, callback_data.get());
 
-                    ImGui::Image(
+                    ImGui::ImageWithBg(
                         tex->RenderTexture.get_view().Get(),
                         { size->ValueVector.x, size->ValueVector.y },
                         uv0, uv1,
@@ -230,7 +230,7 @@ void GUIEditor::render_texture_set_preview(const GUIObject& obj, const GUIInitPa
                         }
                     }, callback_data.get());
                 } else {
-                    ImGui::Image(
+                    ImGui::ImageWithBg(
                         tex->RenderTexture.get_view().Get(),
                         { size->ValueVector.x, size->ValueVector.y },
                         uv0, uv1,
@@ -290,7 +290,7 @@ void GUIEditor::render_texture_preview(const GUIInitParam* texture,
                     }
                 }, callback_data.get());
 
-                ImGui::Image(
+                ImGui::ImageWithBg(
                     tex->RenderTexture.get_view().Get(),
                     { size->ValueVector.x, size->ValueVector.y },
                     uv0, uv1,
@@ -305,7 +305,7 @@ void GUIEditor::render_texture_preview(const GUIInitParam* texture,
                     }
                 }, callback_data.get());
             } else {
-                ImGui::Image(
+                ImGui::ImageWithBg(
                     tex->RenderTexture.get_view().Get(),
                     { size->ValueVector.x, size->ValueVector.y },
                     uv0, uv1,
