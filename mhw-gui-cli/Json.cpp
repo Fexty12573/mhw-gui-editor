@@ -231,6 +231,8 @@ json texture_to_json(const GUIFile& file, const GUITexture& tex, const Settings&
         { "top", tex.Top },
         { "width", tex.Width },
         { "height", tex.Height },
+        { "invSize", json::array({ float_to_json(tex.InvSize.x), float_to_json(tex.InvSize.y) }) },
+        { "clamp", json::array({ float_to_json(tex.Clamp[0]), float_to_json(tex.Clamp[1]), float_to_json(tex.Clamp[2]), float_to_json(tex.Clamp[3]) }) },
         { "file", resolved.empty() ? json(nullptr) : json(resolved.generic_string()) },
     };
 }

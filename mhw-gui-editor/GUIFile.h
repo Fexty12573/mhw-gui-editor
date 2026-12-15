@@ -96,6 +96,7 @@ public:
 	[[nodiscard]] const std::vector<GUIFlow>& flows() const { return m_flows; }
 	[[nodiscard]] const std::vector<GUIFlowProcess>& flow_processes() const { return m_flow_processes; }
 	[[nodiscard]] const std::vector<GUITexture>& textures() const { return m_textures; }
+	[[nodiscard]] std::vector<GUITexture>& textures() { return m_textures; }
 	[[nodiscard]] const std::vector<std::shared_ptr<GUIFontFilter>>& font_filters() const { return m_font_filters; }
 	[[nodiscard]] const std::vector<GUIMessage>& messages() const { return m_messages; }
 	[[nodiscard]] const std::vector<GUIResource>& resources() const { return m_resources; }

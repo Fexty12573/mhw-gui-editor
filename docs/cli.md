@@ -72,14 +72,22 @@ render <file> -o out.png [--instance INDEX|NAME | --animation ID|NAME | --all] [
 
 ## set
 ```
-set <file> <assignment>... (-o out.gui | --in-place | --dry-run) [--no-dedupe]
-assignment = <object|instance|objseq>:<index>.<param>=<value>
+set <file> <assignment>... (-o out.gui | --in-place | --dry-run) [--no-dedupe] [--fit-textures]
+assignment = <object|instance|objseq>:<index>.<param>=<value> | texture:<index>.<field>=<value>
 ```
 `object:12.PosX=100`, `object:12.VertexColor=255,128,0,255`, `object:12.BlendState=Add`, `instance:0.Visible=false`,
 `object:7.Texture=-1`. Floats / integers are plain numbers (hex works), booleans `true` / `false`, vectors four comma separated
 numbers, enums a number or their name. Only params that exist can be changed (adding params would shift every later index),
 the error lists the params the entry has. All assignments are checked and applied before anything is written, `--dry-run`
 prints the old and new values only.
+
+`texture:<index>` is an entry of the texture table, the index its position in `dump --section textures`. Fields: `Path` and
+`Name` (strings, the path without extension: `texture:17.Path=ui/road/coin`), `Left`, `Top`, `Width`, `Height` (0-65535),
+`InvSize` (two comma separated numbers) and `Clamp` (four). Assigning `Width` or `Height` sets `InvSize` to 1/Width, 1/Height
+as the editor does, unless `InvSize` is assigned in the same call. `--fit-textures` loads the file of
+every texture whose `Path` is assigned (`--native` / `--chunk` / Config.toml, like `dump` and `render`) and sets `Left` / `Top`
+to 0 and `Width` / `Height` / `InvSize` from it, the editor's "Populate dimensions from Texture"; fields assigned explicitly
+win, a missing file is an error. Texture changes are in the same `changes` list, the derived ones with `"auto": true`.
 
 The writer rebuilds the file, so it is not byte identical to the input (`roundtrip` shows how far off it is, for the corpus files
 it is the revision time and the layout of the shared value tables) but the content is. Writing a file that was written by the

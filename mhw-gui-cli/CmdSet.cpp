@@ -1,11 +1,17 @@
 #include "pch.h"
 #include "Commands.h"
 #include "Json.h"
+#include "Offscreen.h"
 
+#include "BinaryReader.h"
 #include "BinaryWriter.h"
+#include "Texture.h"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
+#include <map>
+#include <set>
 #include <span>
 
 #include <process.h>
@@ -31,10 +37,10 @@ Settings get_save_settings(const argparse::ArgumentParser& command) {
 }
 
 
-// "object:12.PosX=100"
+// "object:12.PosX=100", "texture:3.Path=ui/road/coin"
 struct Assignment {
     std::string Text;
-    std::string Kind;   // object, instance, objseq
+    std::string Kind;   // object, instance, objseq, texture
     u32 Index = 0;
     std::string Param;
     std::string Value;
@@ -42,8 +48,8 @@ struct Assignment {
 
 Assignment parse_assignment(const std::string& text) {
     const auto fail = [&text]() {
-        return std::runtime_error("Invalid assignment '" + text + "', expected <object|instance|objseq>:<index>.<param>=<value>, "
-            "e.g. object:12.PosX=100");
+        return std::runtime_error("Invalid assignment '" + text + "', expected <object|instance|objseq|texture>:<index>.<param>=<value>, "
+            "e.g. object:12.PosX=100 or texture:3.Path=ui/road/coin");
     };
 
     const auto colon = text.find(':');
@@ -66,7 +72,7 @@ Assignment parse_assignment(const std::string& text) {
 
     result.Index = static_cast<u32>(std::stoul(index));
 
-    if (result.Kind != "object" && result.Kind != "instance" && result.Kind != "objseq") {
+    if (result.Kind != "object" && result.Kind != "instance" && result.Kind != "objseq" && result.Kind != "texture") {
         throw fail();
     }
 
@@ -132,6 +138,23 @@ float parse_float(const std::string& text, const Assignment& a) {
     throw std::runtime_error(a.Text + ": '" + text + "' is not a number");
 }
 
+// "1,2.5,3" -> {1, 2.5, 3}
+std::vector<float> parse_floats(const std::string& text, const Assignment& a) {
+    std::vector<float> numbers;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const auto comma = text.find(',', start);
+        numbers.push_back(parse_float(text.substr(start, comma == std::string::npos ? comma : comma - start), a));
+        if (comma == std::string::npos) {
+            break;
+        }
+
+        start = comma + 1;
+    }
+
+    return numbers;
+}
+
 // Sets the value of an init param. Vectors are 4 comma separated numbers, colors are 0-255 like in dump.
 void assign_value(GUIInitParam& param, const Assignment& a) {
     const auto& text = a.Value;
@@ -155,18 +178,7 @@ void assign_value(GUIInitParam& param, const Assignment& a) {
         param.ValueFloat = parse_float(text, a);
         break;
     case ParamType::VECTOR: {
-        std::vector<float> numbers;
-        size_t start = 0;
-        while (start <= text.size()) {
-            const auto comma = text.find(',', start);
-            numbers.push_back(parse_float(text.substr(start, comma == std::string::npos ? comma : comma - start), a));
-            if (comma == std::string::npos) {
-                break;
-            }
-
-            start = comma + 1;
-        }
-
+        const auto numbers = parse_floats(text, a);
         if (numbers.size() != 4) {
             throw std::runtime_error(a.Text + ": a vector needs 4 comma separated numbers, e.g. 255,255,255,255");
         }
@@ -191,6 +203,181 @@ void assign_value(GUIInitParam& param, const Assignment& a) {
     }
 }
 
+// The fields of a texture table entry (GUITexture) that set can change, with the type the changes report
+struct TextureField {
+    const char* Name;
+    const char* Type;
+};
+
+constexpr std::array TEXTURE_FIELDS = {
+    TextureField{ "Path", "STRING" }, TextureField{ "Name", "STRING" },
+    TextureField{ "Left", "U16" }, TextureField{ "Top", "U16" }, TextureField{ "Width", "U16" }, TextureField{ "Height", "U16" },
+    TextureField{ "InvSize", "FLOAT2" }, TextureField{ "Clamp", "FLOAT4" },
+};
+
+const TextureField& texture_field(const Assignment& a) {
+    const auto it = std::ranges::find_if(TEXTURE_FIELDS, [&](const TextureField& f) { return a.Param == f.Name; });
+    if (it == TEXTURE_FIELDS.end()) {
+        std::string names;
+        for (const auto& f : TEXTURE_FIELDS) {
+            names += (names.empty() ? "" : ", ") + std::string(f.Name);
+        }
+
+        throw std::runtime_error(a.Text + ": textures have no field '" + a.Param + "'. Fields: " + names);
+    }
+
+    return *it;
+}
+
+GUITexture& texture_of(GUIFile& file, const Assignment& a) {
+    if (a.Index >= file.textures().size()) {
+        throw std::runtime_error(a.Text + ": there are only " + std::to_string(file.textures().size()) + " texture entries");
+    }
+
+    return file.textures()[a.Index];
+}
+
+json texture_field_to_json(const GUITexture& tex, std::string_view field) {
+    if (field == "Path") return tex.Path;
+    if (field == "Name") return tex.Name;
+    if (field == "Left") return tex.Left;
+    if (field == "Top") return tex.Top;
+    if (field == "Width") return tex.Width;
+    if (field == "Height") return tex.Height;
+    if (field == "InvSize") return json::array({ float_to_json(tex.InvSize.x), float_to_json(tex.InvSize.y) });
+    return json::array({ float_to_json(tex.Clamp[0]), float_to_json(tex.Clamp[1]), float_to_json(tex.Clamp[2]), float_to_json(tex.Clamp[3]) });
+}
+
+u16 parse_u16(const std::string& text, const Assignment& a) {
+    try {
+        size_t used = 0;
+        const auto value = std::stoll(text, &used, 0);
+        if (used == text.size() && value >= 0 && value <= UINT16_MAX) {
+            return static_cast<u16>(value);
+        }
+    } catch (const std::exception&) {
+    }
+
+    throw std::runtime_error(a.Text + ": '" + text + "' is not a 16 bit unsigned integer (0-65535)");
+}
+
+void assign_texture_field(GUITexture& tex, const Assignment& a) {
+    const auto& text = a.Value;
+    const auto& field = a.Param;
+
+    if (field == "Path") {
+        const auto extension = std::filesystem::path(text).extension();
+        if (extension == ".tex" || extension == ".rtex") {
+            throw std::runtime_error(a.Text + ": the path is without the extension, e.g. ui/road/coin");
+        }
+
+        tex.Path = text;
+    } else if (field == "Name") {
+        tex.Name = text;
+    } else if (field == "Left") {
+        tex.Left = parse_u16(text, a);
+    } else if (field == "Top") {
+        tex.Top = parse_u16(text, a);
+    } else if (field == "Width") {
+        tex.Width = parse_u16(text, a);
+    } else if (field == "Height") {
+        tex.Height = parse_u16(text, a);
+    } else if (field == "InvSize") {
+        const auto numbers = parse_floats(text, a);
+        if (numbers.size() != 2) {
+            throw std::runtime_error(a.Text + ": InvSize needs 2 comma separated numbers (1/Width, 1/Height), e.g. 0.015625,0.015625");
+        }
+
+        tex.InvSize = { numbers[0], numbers[1] };
+    } else {
+        const auto numbers = parse_floats(text, a);
+        if (numbers.size() != 4) {
+            throw std::runtime_error(a.Text + ": Clamp needs 4 comma separated numbers, e.g. 0,0,1,1");
+        }
+
+        std::ranges::copy(numbers, tex.Clamp);
+    }
+}
+
+// Size of the texture file the entry points at, loaded with the editor's texture loader from where dump / render find it
+std::pair<u32, u32> texture_file_size(const GUIFile& file, const GUITexture& tex, const Settings& settings,
+    std::unique_ptr<OffscreenRenderer>& gfx, const std::string& target) {
+    const auto path = resolve_texture_path(file, tex, settings);
+    if (path.empty()) {
+        const auto where = file.is_mhgu()
+            ? "arcfs '" + settings.ArcfsPath + "'"
+            : "nativePC '" + settings.NativePath + "', chunk '" + settings.ChunkPath + "'";
+        throw std::runtime_error(target + ": --fit-textures found no texture file for '" + tex.Path + "' (" + where +
+            "; set --native / --chunk / --arcfs or Config.toml)");
+    }
+
+    if (!gfx) {
+        gfx = std::make_unique<OffscreenRenderer>(1, 1, false); // the loader creates D3D11 textures
+    }
+
+    Texture texture;
+    try {
+        BinaryReader reader(path);
+        texture.load_from(reader, file.is_mhgu(), gfx->get_device(), gfx->get_context());
+    } catch (const std::exception& e) {
+        throw std::runtime_error(target + ": could not load " + path.generic_string() + ": " + e.what());
+    }
+
+    if (!texture.is_valid()) {
+        throw std::runtime_error(target + ": could not load " + path.generic_string() + " (not a texture or an unknown format)");
+    }
+
+    if (texture.get_width() > UINT16_MAX || texture.get_height() > UINT16_MAX) {
+        throw std::runtime_error(target + ": " + path.generic_string() + " is too large for the texture table");
+    }
+
+    return { texture.get_width(), texture.get_height() };
+}
+
+// What follows from the texture assignments: --fit-textures sizes and InvSize. Reported as changes with "auto": true.
+void derive_texture_fields(GUIFile& file, u32 index, const std::set<std::string>& assigned, bool fit, const Settings& settings,
+    std::unique_ptr<OffscreenRenderer>& gfx, json& changes) {
+    auto& tex = file.textures()[index];
+    const auto target = "texture:" + std::to_string(index);
+
+    const auto derive = [&](const char* field, const auto& change) {
+        auto old_value = texture_field_to_json(tex, field);
+        change();
+        auto new_value = texture_field_to_json(tex, field);
+        if (new_value != old_value) {
+            const auto type = std::ranges::find_if(TEXTURE_FIELDS, [&](const TextureField& f) { return std::string_view(f.Name) == field; })->Type;
+            changes.push_back({
+                { "target", target },
+                { "param", field },
+                { "type", type },
+                { "old", std::move(old_value) },
+                { "new", std::move(new_value) },
+                { "auto", true },
+            });
+        }
+    };
+
+    bool resized = assigned.contains("Width") || assigned.contains("Height");
+
+    // Like the editor's "Populate dimensions from Texture", fields assigned in the same call win
+    if (fit && assigned.contains("Path")) {
+        const auto [width, height] = texture_file_size(file, tex, settings, gfx, target);
+        if (!assigned.contains("Left")) derive("Left", [&] { tex.Left = 0; });
+        if (!assigned.contains("Top")) derive("Top", [&] { tex.Top = 0; });
+        if (!assigned.contains("Width")) derive("Width", [&] { tex.Width = static_cast<u16>(width); });
+        if (!assigned.contains("Height")) derive("Height", [&] { tex.Height = static_cast<u16>(height); });
+        resized = true;
+    }
+
+    if (resized && !assigned.contains("InvSize")) {
+        if (tex.Width == 0 || tex.Height == 0) {
+            throw std::runtime_error(target + ": a Width or Height of 0 has no InvSize, assign InvSize as well");
+        }
+
+        derive("InvSize", [&] { tex.InvSize = { 1.0f / tex.Width, 1.0f / tex.Height }; });
+    }
+}
+
 int run_set(const argparse::ArgumentParser& command) {
     const auto input = std::filesystem::path(command.get<std::string>("file"));
     const auto settings = get_save_settings(command);
@@ -204,8 +391,28 @@ int run_set(const argparse::ArgumentParser& command) {
     const auto file = load_gui_file(input);
 
     json changes = json::array();
+    std::map<u32, std::set<std::string>> texture_assignments; // texture index -> fields assigned
     for (const auto& text : command.get<std::vector<std::string>>("assignments")) {
         const auto a = parse_assignment(text);
+
+        if (a.Kind == "texture") {
+            auto& tex = texture_of(*file, a);
+            const auto& field = texture_field(a);
+
+            auto old_value = texture_field_to_json(tex, field.Name);
+            assign_texture_field(tex, a);
+
+            changes.push_back({
+                { "target", "texture:" + std::to_string(a.Index) },
+                { "param", a.Param },
+                { "type", field.Type },
+                { "old", std::move(old_value) },
+                { "new", texture_field_to_json(tex, field.Name) },
+            });
+
+            texture_assignments[a.Index].insert(a.Param);
+            continue;
+        }
 
         std::span<GUIInitParam> params;
         if (a.Kind == "object") {
@@ -237,6 +444,12 @@ int run_set(const argparse::ArgumentParser& command) {
             { "old", old_value },
             { "new", init_param_value_to_json(*it) },
         });
+    }
+
+    const bool fit = command.get<bool>("--fit-textures");
+    std::unique_ptr<OffscreenRenderer> gfx; // created when --fit-textures has to load a texture
+    for (const auto& [index, assigned] : texture_assignments) {
+        derive_texture_fields(*file, index, assigned, fit, settings, gfx, changes);
     }
 
     json result = { { "changes", std::move(changes) } };
@@ -366,18 +579,27 @@ int run_roundtrip(const argparse::ArgumentParser& command) {
 Command make_set_command() {
     auto parser = std::make_unique<argparse::ArgumentParser>("set");
     parser->add_description(
-        "Changes init params of objects, instances or object sequences and saves the file.\n"
-        "An assignment is <object|instance|objseq>:<index>.<param>=<value>, for example\n"
+        "Changes init params of objects, instances or object sequences, or entries of the texture table, and saves the file.\n"
+        "An assignment is <object|instance|objseq>:<index>.<param>=<value> or texture:<index>.<field>=<value>, for example\n"
         "  object:12.PosX=100   object:12.VertexColor=255,128,0,255   object:12.BlendState=Add   instance:0.Visible=false\n"
+        "  texture:17.Path=ui/road/coin   texture:17.Width=64   texture:17.Clamp=0,0,1,1\n"
         "Floats and integers are plain numbers (integers can be hex, references like Texture use -1 for none), booleans are "
         "true / false, vectors are 4 comma separated numbers (colors 0-255), enums take their number or name. Only existing "
-        "params can be changed. Indices come from the tree / dump commands.");
+        "params can be changed. Indices come from the tree / dump commands.\n"
+        "Texture fields: Path and Name (strings, the path without extension), Left, Top, Width, Height (0-65535), InvSize (2 "
+        "numbers) and Clamp (4 numbers). The texture index is the position in dump --section textures. Assigning Width or "
+        "Height sets InvSize to 1/Width, 1/Height unless InvSize is assigned too.");
     parser->add_argument("file").help("The .gui file");
     parser->add_argument("assignments").help("What to change").nargs(argparse::nargs_pattern::at_least_one);
     parser->add_argument("-o", "--output").metavar("GUI").help("Where to save the modified file");
     parser->add_argument("--in-place").help("Overwrite the input file").flag();
     parser->add_argument("--dry-run").help("Only print what would change").flag();
     parser->add_argument("--no-dedupe").help("Write one key value entry per reference instead of sharing identical values").flag();
+    parser->add_argument("--fit-textures")
+        .help("For every texture whose Path is assigned: load the file (--native / --chunk / Config.toml) and set Left/Top to 0, "
+            "Width/Height and InvSize from it, like the editor's Populate dimensions. Fields assigned explicitly win. "
+            "A missing file is an error")
+        .flag();
     add_resource_arguments(*parser);
     add_output_arguments(*parser);
 
