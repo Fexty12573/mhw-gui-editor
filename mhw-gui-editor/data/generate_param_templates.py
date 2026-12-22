@@ -271,6 +271,9 @@ def main():
     out.append('\n} // namespace\n\nstd::optional<std::span<const GUIParamTemplate>> get_param_templates(ObjectType type) {\n    switch (type) {\n')
     out.extend(table)
     out.append('    default: return std::nullopt;\n    }\n}\n')
+    out.append('\nstd::span<const ObjectType> get_template_types() {\n    static constexpr ObjectType TYPES[] = {\n')
+    out.extend(f'        ObjectType::{type_name},\n' for type_name in sorted(entries))
+    out.append('    };\n\n    return TYPES;\n}\n')
 
     target = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else root / 'GUIParamTemplatesData.cpp'
     target.write_text(''.join(out), encoding='utf-8', newline='\r\n')
