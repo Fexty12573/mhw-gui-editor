@@ -637,7 +637,7 @@ def one_render(cli, chunk, source_path, target_path, seed, output):
                 if code != 0:
                     raise Difference(f'render failed: {err.strip()}')
                 stats = json.loads(out)['stats']
-                stats['missingTextures'] = [m['path'] for m in stats['missingTextures']]  # (with their IDs)
+                stats['missingTextures'] = sorted(m['path'] for m in stats['missingTextures'])  # (with their IDs, in any order)
                 images.append((image.read_bytes(), stats))
         if images[0] != images[1] or images[2] != images[3]:
             raise Difference('the copy looks different')
