@@ -140,6 +140,11 @@
     <ClCompile Include="CmdDump.cpp" />
     <ClCompile Include="CmdRender.cpp" />
     <ClCompile Include="CmdSet.cpp" />
+    <ClCompile Include="CmdNew.cpp" />
+    <ClCompile Include="CmdAdd.cpp" />
+    <ClCompile Include="CmdClone.cpp" />
+    <ClCompile Include="CmdDelete.cpp" />
+    <ClCompile Include="Structure.cpp" />
     <ClCompile Include="TextureFile.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -148,6 +153,7 @@
     <ClInclude Include="Values.h" />
     <ClInclude Include="Offscreen.h" />
     <ClInclude Include="Commands.h" />
+    <ClInclude Include="Structure.h" />
     <ClInclude Include="TextureFile.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

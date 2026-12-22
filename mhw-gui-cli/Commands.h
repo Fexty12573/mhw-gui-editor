@@ -17,6 +17,11 @@ struct Command {
 [[nodiscard]] Command make_dump_command();
 [[nodiscard]] Command make_render_command();
 [[nodiscard]] Command make_set_command();
+[[nodiscard]] Command make_new_command();
+[[nodiscard]] Command make_add_command();
+[[nodiscard]] Command make_clone_command();
+[[nodiscard]] Command make_delete_command();
+[[nodiscard]] Command make_header_command();
 [[nodiscard]] Command make_roundtrip_command();
 
 // Adds --compact, for the commands that print JSON
