@@ -12,6 +12,7 @@ tree       object tree of the animations, one line per object
 dump       everything as JSON, objects with their init params, object sequences with their key frames
 render     renders the preview of an animation to a PNG (no window, GPU or WARP)
 set        changes init params of objects / instances / object sequences and saves the file
+copy       puts an object / animation / instance of one file into another one, with everything it refers to
 roundtrip  loads, saves and reloads a file and tells whether anything was lost
 ```
 
@@ -93,6 +94,58 @@ The writer rebuilds the file, so it is not byte identical to the input (`roundtr
 it is the revision time and the layout of the shared value tables) but the content is. Writing a file that was written by the
 tool again is byte identical apart from the revision time.
 
+## copy
+```
+copy <source.gui> <part>... --into <target.gui> (-o <out.gui> | --in-place | --dry-run)
+     [--parent INDEX] [--before INDEX] [--name NAME] [--no-animations] [--add-sequences] [--add-flows] [--no-dedupe]
+part = object:<index> | animation:<id or name> | instance:<index or name>
+```
+Copies parts of a file, with all their children, into another file or the same one. The source is only read; `-o`, `--in-place` and
+`--dry-run` are about the target. Everything the parts refer to comes along: textures, GUI resources, general resources, font
+filters and the animations they play (with what those play, and so on). If the target has an equal entry, that one is used, so
+copying the same thing twice adds nothing twice. The references are changed to the new IDs, in init params, object sequences,
+key frames and extend data.
+```
+mhw-gui-cli copy corpus/ui/title/title.gui animation:title --into my.gui -o my2.gui
+mhw-gui-cli copy corpus/ui/title/title.gui object:3 --into my.gui --parent 1 --add-sequences -o my2.gui
+mhw-gui-cli copy corpus/ui/title/title.gui instance:a_title --into my.gui --parent 0 --name a_logo --in-place
+```
+- `--parent` is the object / instance **of the target** that gets the copies as its last children, `--before` puts them in front of
+  one of its children (and is enough on its own). Objects need one of the two. Instances without them become another root instance.
+  Objects and instances can't be mixed in one call, animations go with both. The root object of an animation can't be copied, copy
+  the animation. Several parts in one call know each other: an instance plays the copy of an animation that is given as well.
+- **IDs and names** are kept if they are free. Else the ID is a new one and the name gets `_2`, `_3`, ... (names of animations and
+  instances are unique in the game's files), or `--name`, if exactly one part is copied. Instances nearly always get a new ID, the
+  table is sorted by it. An animation that is given as a part is always copied, one that only comes along isn't if the target has an
+  identical one.
+- **Objects** in an animation with other sequences: the sequences are matched by name. What the copied objects do in a sequence that
+  the animation doesn't have is dropped with a warning, `--add-sequences` adds those sequences instead (empty for the other
+  objects). In sequences that the source doesn't have the copies aren't animated.
+- **Instances**: flows are matched by name (the IDs mean nothing in another file). What the flows of the source animate on the
+  instances is dropped with a warning if the target has no such flow, `--add-flows` adds them (all instances of the target run in the
+  new flows). In flows the source doesn't know an instance runs if its parent does. References to instances that aren't copied
+  (`CursorInstID`, `GridInstID[n]`, `NextArrowInstID`, ...) go to the instance with the same name and type if the target has one, else
+  the value is kept and there is a warning.
+- `--no-animations` copies no animations except the ones given as parts. An identical one or one with the same name in the target is
+  used, otherwise the ID is kept, with a warning.
+- Errors, nothing is written: copying between a 2D and a 3D file (`attr & 2` in the header, other params and an inverted y axis),
+  putting something into an animation that it plays itself, MHGU files.
+
+The result:
+```
+parts      one entry per part: kind, index, id, oldId, name, oldName (if it was changed) and
+             objects:   animation it is in now, objects (count), changedIds {old: new}, renamed, sequences {matched, dropped, empty, added}
+             instances: instances (count), changedIds, renamed, flows {droppedParams {flow: count}, asParent [flows of the target only]}
+created    what came along: kind (texture, resource, generalResource, fontFilter, animation, flow), index, id, oldId, name / path
+reused     what the target had already, same fields, `instance` for matched instances
+changedFlows   flows that got longer because of what is animated on the copies (not there if there are none)
+warnings   what was dropped, or kept although it doesn't refer to the right thing. **Read them.**
+```
+All indices are the ones of the written file. Fonts, `FontStyleId` and font filters from 0x01000000 on are the game's own and valid in
+every file. Object IDs in instances (`MsgNumObjID`, `CursorID`, ...) stay right because animations are copied with their object IDs.
+
+MHGU: not supported, the writer loses content of these files.
+
 ## dump
 `dump <file> [--section NAME]... [--animation ID|NAME] [-o out.json]`. Sections: `header animations sequences objects
 object-sequences instances textures resources general-resources flows flow-processes font-filters messages vertices` (the vertex
@@ -106,4 +159,5 @@ every object sequence lists its animated params with their key frames (`frame`, 
   draws into ImGui's background draw list and the result is read back and written with stb_image_write).
 - The preview itself lives in `mhw-gui-editor/GUIPreview.cpp` (`GUIPreviewRenderer`). The editor's Preview window and the CLI call
   the same code, so a rendering fix shows up in both.
+- `References.h` is the list of all values that are IDs of other entries (with how sure that is) and finds, resolves and replaces them.
 - Adding a command: write `make_x_command()` returning the argparse parser and the function to run, register it in `Main.cpp`.

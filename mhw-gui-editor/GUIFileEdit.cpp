@@ -786,51 +786,6 @@ GUIInsertResult GUIFile::insert_animation_tree(const GUIAnimationData& data) {
     return { index, { { data.Animation.ID, m_animations[index].ID } } };
 }
 
-u32 GUIFile::append_sequence(u32 animation_index, GUISequence sequence) {
-    check_index(animation_index, m_animations.size(), "animation");
-
-    const auto anim = m_animations[animation_index];
-    const auto index = anim.SequenceIndex + anim.SequenceNum;
-    if (index > m_sequences.size()) {
-        throw std::runtime_error("The sequences of animation '" + anim.Name + "' are out of range (corrupt file?)");
-    }
-
-    for (auto i = anim.SequenceIndex; i < index; ++i) {
-        if (m_sequences[i].ID == sequence.ID || m_sequences[i].Name == sequence.Name) {
-            throw std::runtime_error("Animation '" + anim.Name + "' has a sequence " + std::to_string(m_sequences[i].ID) + " '" + m_sequences[i].Name + "' already");
-        }
-    }
-
-    if (anim.SequenceNum == UINT16_MAX) {
-        throw std::runtime_error("The animation has too many sequences (65535)");
-    }
-
-    for (u32 i = 0; i < anim.ObjectNum; ++i) {
-        auto& object = m_objects.at(anim.RootObjectIndex + i);
-        const auto first = object.ObjectSequenceIndex;
-
-        GUIObjectSequence empty{};
-        if (anim.SequenceNum > 0) {
-            const auto& previous = m_obj_sequences.at(first + anim.SequenceNum - 1);
-            empty.InitParamIndex = previous.InitParamIndex + previous.InitParamNum;
-            empty.ParamIndex = previous.ParamIndex + previous.ParamNum;
-        }
-
-        splice_object_sequences(first + anim.SequenceNum, 0, { empty });
-        object.ObjectSequenceIndex = first; // moves if the animation didn't have a sequence yet
-    }
-
-    const Shift shift(index, 0, 1);
-    splice(m_sequences, index, 0, { std::move(sequence) });
-    for (auto& a : m_animations) shift(a.SequenceIndex);
-
-    m_animations[animation_index].SequenceIndex = anim.SequenceIndex;
-    ++m_animations[animation_index].SequenceNum;
-
-    update_indices();
-    return index;
-}
-
 void GUIFile::erase_animation_tree(u32 animation_index) {
     check_index(animation_index, m_animations.size(), "animation");
 
@@ -847,6 +802,71 @@ void GUIFile::erase_animation_tree(u32 animation_index) {
     for (auto& a : m_animations) shift(a.SequenceIndex);
 
     update_indices();
+}
+
+u32 GUIFile::add_animation_sequence(u32 animation_index, const GUISequence& sequence, s32 copy_from) {
+    check_index(animation_index, m_animations.size(), "animation");
+
+    const auto anim = m_animations[animation_index];
+    const auto first = m_sequences.begin() + anim.SequenceIndex;
+    if (copy_from >= 0) {
+        check_index(copy_from, anim.SequenceNum, "sequence in the animation");
+    }
+
+    if (std::any_of(first, first + anim.SequenceNum, [&](const GUISequence& s) { return s.ID == sequence.ID; })) {
+        throw std::runtime_error("Animation '" + anim.Name + "' already has a sequence with the ID " + std::to_string(sequence.ID));
+    }
+
+    if (anim.SequenceNum == UINT16_MAX) {
+        throw std::runtime_error("The animation has too many sequences (65535)");
+    }
+
+    const auto position = static_cast<u32>(std::find_if(first, first + anim.SequenceNum, [&](const GUISequence& s) { return s.ID > sequence.ID; }) - first);
+
+    // Everything that starts at the new entry moves, except for the ranges the entry is added to
+    const Shift shift_sequences(anim.SequenceIndex + position, 0, 1);
+    splice(m_sequences, anim.SequenceIndex + position, 0, { sequence });
+    for (auto& a : m_animations) shift_sequences(a.SequenceIndex);
+    m_animations[animation_index].SequenceIndex = anim.SequenceIndex;
+    m_animations[animation_index].SequenceNum = static_cast<u16>(anim.SequenceNum + 1);
+
+    for (u32 i = 0; i < anim.ObjectNum; ++i) {
+        const auto object_index = anim.RootObjectIndex + i;
+        const auto start = m_objects.at(object_index).ObjectSequenceIndex;
+
+        GUIObjectSequence added{};
+        std::vector<GUIInitParam> init_params;
+        std::vector<GUIParamData> params;
+        if (copy_from >= 0) {
+            const auto& source = m_obj_sequences.at(start + copy_from);
+            added = source;
+
+            const auto source_init_params = get_init_params(source);
+            init_params.assign(source_init_params.begin(), source_init_params.end());
+            for (u32 p = 0; p < source.ParamNum; ++p) {
+                params.push_back(extract_param(source.ParamIndex + p));
+            }
+        }
+
+        // The data is stored behind the data of the object sequence in front of the new one
+        added.InitParamNum = added.ParamNum = 0;
+        added.InitParamIndex = added.ParamIndex = 0;
+        if (start + position > 0) {
+            const auto& previous = m_obj_sequences.at(start + position - 1);
+            added.InitParamIndex = previous.InitParamIndex + previous.InitParamNum;
+            added.ParamIndex = previous.ParamIndex + previous.ParamNum;
+        }
+
+        splice_object_sequences(start + position, 0, { added });
+        m_objects[object_index].ObjectSequenceIndex = start;
+
+        splice_init_params(m_obj_sequences[start + position], 0, 0, std::move(init_params));
+        splice_params(m_obj_sequences[start + position], 0, 0, std::move(params));
+        update_animated_params(object_index);
+    }
+
+    update_indices();
+    return anim.SequenceIndex + position;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

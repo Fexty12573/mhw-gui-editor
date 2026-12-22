@@ -50,6 +50,8 @@ bool same_general_resource(const GUIGeneralResource& a, const GUIGeneralResource
     return a.Path == b.Path && a.Type == b.Type;
 }
 
+constexpr auto EMPTY_FONT_FILTER = static_cast<ObjectType>(0); // 4 files have one, there is only its ID
+
 bool same_font_filter(const std::shared_ptr<GUIFontFilter>& pa, const std::shared_ptr<GUIFontFilter>& pb) {
     if (!pa || !pb || pa->Type != pb->Type) {
         return false;
@@ -76,6 +78,8 @@ bool same_font_filter(const std::shared_ptr<GUIFontFilter>& pa, const std::share
         const auto& b = static_cast<const GUIFontFilterShadow&>(*pb);
         return a.Distance == b.Distance && a.Rotation == b.Rotation && a.Color == b.Color;
     }
+    case EMPTY_FONT_FILTER:
+        return true;
     default:
         return false; // of a type the reader doesn't know, there is no telling
     }
@@ -92,6 +96,8 @@ std::shared_ptr<GUIFontFilter> clone_font_filter(const GUIFontFilter& filter) {
         return std::make_shared<GUIFontFilterBorder>(static_cast<const GUIFontFilterBorder&>(filter));
     case ObjectType::cGUIFontFilterShadow:
         return std::make_shared<GUIFontFilterShadow>(static_cast<const GUIFontFilterShadow&>(filter));
+    case EMPTY_FONT_FILTER:
+        return std::make_shared<GUIFontFilter>(filter);
     default:
         return nullptr;
     }
@@ -281,6 +287,7 @@ struct CopyOptions {
     std::string Name;
     bool Animations = true;     // copy referenced animations
     bool AddSequences = false;  // add missing sequences to the animation an object goes into
+    bool AddFlows = false;      // add missing flows that animate a copied instance
     bool SameFile = false;
 };
 
@@ -331,6 +338,8 @@ private:
     Created copy_object(const Part& part);
     Created copy_instance(const Part& part);
     json match_sequences(GUIObjectData& data, u32 source_animation, u32 target_animation);
+    void add_flows(const GUIInstanceData& data);
+    void link_flows();
     void translate_flows(GUIInstanceData& data, const std::map<u32, bool>& parent_runs, std::map<std::string, u32>& dropped);
     void link_instances();
     void check_nesting(u32 target_animation) const;
@@ -357,9 +366,10 @@ private:
     std::vector<std::pair<u32, u32>> m_new_objects;     // position and number in the target
     std::vector<u32> m_new_animations;                  // positions in the target
     std::vector<u32> m_new_instances;                   // positions in the target
+    std::set<u32> m_new_flows;                          // positions of their flow processes in the target
     json m_created = json::array();
     json m_reused = json::array();
-    json m_flows = json::array();
+    json m_changed_flows = json::array();
     std::vector<std::string> m_warnings;
 };
 
@@ -699,8 +709,8 @@ json Copier::match_sequences(GUIObjectData& data, u32 source_animation, u32 targ
                 sequence.ID = std::max(1000000u, *used.rbegin() + 1); // the range of the animation's own sequences
             }
 
-            m_target.append_sequence(target_animation, sequence);
-            to.push_back(sequence);
+            m_target.add_animation_sequence(target_animation, sequence);
+            to = sequences_of(m_target, target_animation);
             added.push_back({ { "name", sequence.Name }, { "id", sequence.ID }, { "oldId", from[i].ID } });
             continue;
         }
@@ -856,6 +866,49 @@ Copier::Created Copier::copy_object(const Part& part) {
 
 // --- instances
 
+// Adds the flows that animate the instances. What is in the target already runs in them as well, else it would disappear.
+void Copier::add_flows(const GUIInstanceData& data) {
+    for (const auto& [flow_id, param] : data.FlowParams) {
+        const auto& flow = m_source.flows()[find_id(m_source.flows(), flow_id)];
+        if (find_process_flow(m_target, flow.Name)) {
+            continue;
+        }
+
+        auto process = m_source.flow_processes()[flow.FlowProcessIndex];
+        if (process.FlowIndex != NONE) {
+            warn("Flow '" + flow.Name + "' continues with another flow in the source (flowIndex " + std::to_string(process.FlowIndex) + "), the copy doesn't");
+            process.FlowIndex = NONE;
+        }
+
+        const auto index = m_target.insert_process_flow(flow, process);
+        const auto& added = m_target.flows()[index];
+        m_new_flows.insert(added.FlowProcessIndex);
+        m_created.push_back({ { "kind", "flow" }, { "index", index }, { "id", added.ID }, { "oldId", flow_id }, { "name", added.Name } });
+    }
+
+    for (const auto& child : data.Children) {
+        add_flows(child);
+    }
+}
+
+// The end of a flow can depend on an instance
+void Copier::link_flows() {
+    for (const auto index : m_new_flows) {
+        auto& process = m_target.flow_processes()[index];
+        if (process.EndCondition != EndConditionType::ANIMATION_END || process.EndConditionParam == NONE) {
+            continue;
+        }
+
+        if (const auto it = m_instances.find(process.EndConditionParam); it != m_instances.end()) {
+            process.EndConditionParam = it->second;
+        } else if (!m_options.SameFile) {
+            warn("A copied flow ends with the animation of instance " + std::to_string(process.EndConditionParam) + ", which wasn't copied. It ends with its own animation instead");
+            process.EndCondition = EndConditionType::FLOW_ANIMATION_END;
+            process.EndConditionParam = NONE;
+        }
+    }
+}
+
 // Flow IDs mean nothing in another file, the names do ("in", "main" and "out" in most of them). In flows that the source doesn't
 // have the instance does what its parent does. In all files of the game an instance only runs in a flow if its parent does, and a
 // flow only animates instances that run in it.
@@ -922,7 +975,7 @@ Copier::Created Copier::copy_instance(const Part& part) {
             names += (names.empty() ? "" : ", ") + name;
         }
 
-        warn(part.Text + ": what the flows " + names + " animate is dropped, the target has no flow with that name or the parent instance doesn't run in it");
+        warn(part.Text + ": what the flows " + names + " animate is dropped, the target has no flow with that name (--add-flows adds them) or the parent instance doesn't run in it");
     }
 
     auto names = names_of(m_target.instances());
@@ -1064,13 +1117,6 @@ void Copier::check_references() {
 }
 
 void Copier::copy(const std::vector<Part>& parts) {
-    const bool source_3d = (m_source.get_attr() & 2) != 0;
-    const bool target_3d = (m_target.get_attr() & 2) != 0;
-    if (source_3d != target_3d) {
-        warn(std::string("The source is a ") + (source_3d ? "3D" : "2D") + " file and the target a " + (target_3d ? "3D" : "2D") +
-            " one (header attr & 2), objects and instances have other init params there (Rotation or RotationX / Y / Z, SclZ, Mask, ...)");
-    }
-
     if (m_source.get_width() != m_target.get_width() || m_source.get_height() != m_target.get_height()) {
         warn("The files have different view sizes, " + std::to_string(m_source.get_width()) + "x" + std::to_string(m_source.get_height()) + " and " +
             std::to_string(m_target.get_width()) + "x" + std::to_string(m_target.get_height()));
@@ -1096,6 +1142,13 @@ void Copier::copy(const std::vector<Part>& parts) {
         map_animation(id);
     }
 
+    // Flows before the first instance, a new flow runs everything that is there
+    for (const auto& part : parts) {
+        if (part.Kind == PartKind::Instance && m_options.AddFlows) {
+            add_flows(m_source.extract_instance(part.Index));
+        }
+    }
+
     for (const auto& part : parts) {
         switch (part.Kind) {
         case PartKind::Animation: {
@@ -1116,13 +1169,14 @@ void Copier::copy(const std::vector<Part>& parts) {
     }
 
     link_instances();
+    link_flows();
 
     // insert_instance_tree() makes flows longer if the copied instances are animated for longer than the others
     for (const auto& flow : m_target.flows()) {
-        if (is_process(m_target, flow)) {
+        if (is_process(m_target, flow) && !m_new_flows.contains(flow.FlowProcessIndex)) {
             const auto length = m_target.flow_processes()[flow.FlowProcessIndex].TotalFrameCount;
             if (const auto old = flow_lengths[flow.FlowProcessIndex]; length != old) {
-                m_flows.push_back({ { "name", flow.Name }, { "id", flow.ID }, { "totalFrameCount", length }, { "oldTotalFrameCount", old } });
+                m_changed_flows.push_back({ { "name", flow.Name }, { "id", flow.ID }, { "totalFrameCount", length }, { "oldTotalFrameCount", old } });
             }
         }
     }
@@ -1142,8 +1196,8 @@ json Copier::result() const {
     }
 
     json result = { { "parts", std::move(parts) }, { "created", m_created }, { "reused", m_reused } };
-    if (!m_flows.empty()) {
-        result["changedFlows"] = m_flows;
+    if (!m_changed_flows.empty()) {
+        result["changedFlows"] = m_changed_flows;
     }
 
     result["warnings"] = m_warnings;
@@ -1166,6 +1220,14 @@ int run_copy(const argparse::ArgumentParser& command) {
         }
     }
 
+    // Not only the params differ (Rotation or RotationX / Y / Z, SclZ, Mask, Alignment, ...): y points up instead of down and the
+    // units are other ones, so a conversion would have to change nearly every number and still lose the masks
+    if (source->is_3d() != target->is_3d()) {
+        const auto name = [](const GUIFile& file) { return std::string(file.is_3d() ? "3D" : "2D"); };
+        throw std::runtime_error("The source is a " + name(*source) + " file and the target a " + name(*target) +
+            " file (header attr & 2). Their objects and instances have different params and coordinates, parts can only be copied between files of the same kind");
+    }
+
     std::vector<Part> parts;
     for (const auto& text : command.get<std::vector<std::string>>("parts")) {
         auto part = parse_part(*source, text);
@@ -1186,6 +1248,7 @@ int run_copy(const argparse::ArgumentParser& command) {
     CopyOptions options;
     options.Animations = !command.get<bool>("--no-animations");
     options.AddSequences = command.get<bool>("--add-sequences");
+    options.AddFlows = command.get<bool>("--add-flows");
     options.SameFile = std::filesystem::equivalent(source_path, target_path);
 
     const auto place = [&](const char* argument) -> std::optional<u32> {
@@ -1256,6 +1319,9 @@ Command make_copy_command() {
         .flag();
     parser->add_argument("--add-sequences")
         .help("Add the sequences that animate the copied objects to the animation they go into if it doesn't have them")
+        .flag();
+    parser->add_argument("--add-flows")
+        .help("Add the flows that animate the copied instances to the target if it doesn't have them")
         .flag();
     add_save_arguments(*parser);
     add_resource_arguments(*parser);
