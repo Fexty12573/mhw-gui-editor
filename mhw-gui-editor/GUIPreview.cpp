@@ -391,6 +391,16 @@ s32 get_priority(const PropertyList& props) {
     return static_cast<s32>(props.get_u32("Priority", 0));
 }
 
+// The frame of the objects with FixFrame is up to the game, it depends on how much there is to scroll or how full a gauge is.
+// Bars and gauges are drawn in full, everything else stays at the first frame.
+float get_default_fix_frame(const GUIInstance& instance, const PropertyList& props) {
+    switch (instance.Type) {
+    case ObjectType::cGUIInstScrollBar: return props.get_float("MaxFixFrame", 0.0f);
+    case ObjectType::cGUIInstGauge: return static_cast<float>(static_cast<s32>(props.get_u32("MaxFrame", 0)));
+    default: return 0.0f;
+    }
+}
+
 // Masks only leave what is inside of `area`
 void clip_bounds(PreviewContext& ctx, const PreviewStats::Bounds& area) {
     const ImVec2 min = area.Min, max = area.Max;
@@ -702,8 +712,8 @@ GUIPreviewRenderer::AnimationRef GUIPreviewRenderer::find_animation(GUIFile& fil
     return { source, it != source->animations().end() ? &*it : nullptr };
 }
 
-void GUIPreviewRenderer::measure_sequence(const GUIFile& file, const GUIObject& obj, const AnimationPlayback& playback, float speed) {
-    if (playback.is_rest() || speed <= 0.0f) {
+void GUIPreviewRenderer::measure_sequence(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const AnimationPlayback& playback, float speed) {
+    if (playback.is_rest() || speed <= 0.0f || props.get_bool("FixFrame", false)) {
         return;
     }
 
@@ -746,7 +756,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
     ++m_stats.ObjectsVisited;
 
     if (m_measuring) {
-        measure_sequence(*scope.File, obj, *scope.Playback, parent_ctx.Speed);
+        measure_sequence(*scope.File, obj, props, *scope.Playback, parent_ctx.Speed);
     }
 
     PreviewContext ctx = parent_ctx;
@@ -1176,7 +1186,11 @@ void GUIPreviewRenderer::draw_instance(u32 index, const PropertyList& props, con
         if (!file) {
             ++m_stats.UnsupportedObjects[instance.Type]; // the animation is in another file that isn't available
         } else if (animation) {
-            AnimationPlayback playback;
+            AnimationPlayback playback{ .FixFrame = get_default_fix_frame(instance, props) };
+            if (const auto it = m_fix_frames.find(index); it != m_fix_frames.end()) {
+                playback.FixFrame = it->second;
+            }
+
             for (const auto& [sequence_id, elapsed] : state.Sequences) {
                 if (const auto sequence = playback::find_sequence(*file, *animation, sequence_id)) {
                     playback.History.push_back({ *sequence, elapsed });
@@ -1379,6 +1393,7 @@ void GUIPreviewRenderer::draw_window(ImDrawList* draw_list, const PreviewWindowO
     }
 
     m_only_instance = options.OnlyInstance;
+    m_fix_frames = options.FixFrames;
 
     const auto evaluate = [&] {
         m_instances = playback::evaluate_instances(m_file, m_flows);

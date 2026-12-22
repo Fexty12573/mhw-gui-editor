@@ -50,6 +50,9 @@ struct AnimationPlayback {
 
 	std::vector<Item> History; // the last one is the current one
 
+	// Objects with FixFrame aren't animated over time. The game sets their frame, e.g. to the length of a scroll bar.
+	float FixFrame = 0.0f;
+
 	[[nodiscard]] bool is_rest() const { return History.empty(); }
 };
 

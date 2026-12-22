@@ -152,6 +152,7 @@ struct PreviewWindowOptions {
 	std::vector<u32> Flows;				// indices of the flows to play one after the other, empty = the main flow with its intro
 	std::optional<float> Frame;			// frame of the last flow, nothing = when every animation that ends has ended
 	std::map<u32, u32> Sequences;		// instance index -> ID of the sequence to play instead of its own one
+	std::map<u32, float> FixFrames;		// instance index -> frame of the objects with FixFrame, instead of the default
 	std::optional<u32> OnlyInstance;	// draw nothing but this instance and its children
 };
 
@@ -216,7 +217,7 @@ private:
 
 	// Runs `draw` without drawing anything, to find the frame where everything that ends has ended. Chooses the view of 3D files as well.
 	template<class F> [[nodiscard]] float measure(F&& draw);
-	void measure_sequence(const GUIFile& file, const GUIObject& obj, const AnimationPlayback& playback, float speed);
+	void measure_sequence(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const AnimationPlayback& playback, float speed);
 
 	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx);
 	[[nodiscard]] PreviewMask& get_mask(int index);
@@ -249,6 +250,7 @@ private:
 	std::vector<InstancePlayback> m_instances; // parallel to the instances of the file
 	std::vector<FlowPhase> m_flows;
 	std::optional<u32> m_only_instance;
+	std::map<u32, float> m_fix_frames;
 	float m_frame = 0.0f;
 
 	bool m_measuring = false;

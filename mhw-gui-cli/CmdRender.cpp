@@ -6,6 +6,7 @@
 #include "GUIPreview.h"
 
 #include <algorithm>
+#include <charconv>
 
 namespace cli {
 
@@ -230,6 +231,21 @@ PreviewWindowOptions get_window_options(const argparse::ArgumentParser& command,
         options.Sequences[instance.Index] = file.sequences()[animation->SequenceIndex + find_sequence(file, *animation, name)].ID;
     }
 
+    for (const auto& text : command.get<std::vector<std::string>>("--fix-frame")) {
+        const auto separator = text.rfind('=');
+        if (separator == std::string::npos) {
+            throw std::runtime_error("--fix-frame needs INSTANCE=FRAME (got '" + text + "')");
+        }
+
+        float value = 0.0f;
+        const auto* const end = text.data() + text.size();
+        if (const auto [rest, error] = std::from_chars(text.data() + separator + 1, end, value); error != std::errc{} || rest != end) {
+            throw std::runtime_error("'" + text.substr(separator + 1) + "' is not a frame (--fix-frame INSTANCE=FRAME)");
+        }
+
+        options.FixFrames[find_instance(file, text.substr(0, separator)).Index] = value;
+    }
+
     return options;
 }
 
@@ -305,8 +321,8 @@ int run_render(const argparse::ArgumentParser& command) {
             window_options.OnlyInstance = instance->Index;
         }
     } else {
-        if (command.is_used("--flow")) {
-            throw std::runtime_error("--flow is for windows, animations have sequences (--sequence)");
+        if (command.is_used("--flow") || command.is_used("--fix-frame")) {
+            throw std::runtime_error("--flow and --fix-frame are for windows, animations have sequences (--sequence)");
         }
 
         if (sequences.size() > 1) {
@@ -512,6 +528,8 @@ Command make_render_command() {
     parser->add_argument("--flow").metavar("ID|NAME[,...]").help("Window: the flow to show instead of the main one, or a list of flows to play one after the other");
     parser->add_argument("--sequence").metavar("ID|NAME").help("Animation: the sequence to play. Window: INSTANCE=SEQUENCE, can be repeated").append().default_value(std::vector<std::string>{});
     parser->add_argument("--frame").metavar("N").help("Frame of the (last) flow / the sequence. Without it the state after everything that ends has ended").scan<'g', double>();
+    parser->add_argument("--fix-frame").metavar("INSTANCE=N").help("Window: frame of the objects the game moves itself (FixFrame), e.g. how full a gauge is. "
+        "Scroll bars and gauges are full by default, others are at frame 0. Can be repeated").append().default_value(std::vector<std::string>{});
     parser->add_argument("--details").help("Window: list the instances that were drawn").flag();
     parser->add_argument("--size").metavar("WxH").help("Image size, defaults to the view size of the file (usually 1920x1080)");
     parser->add_argument("--offset").metavar("X,Y").help("Moves the animation inside the view (the editor's Offset X / Y sliders)").default_value(std::string("0,0"));

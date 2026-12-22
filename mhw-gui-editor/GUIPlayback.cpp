@@ -329,13 +329,11 @@ PropertyList evaluate_object(GUIFile& file, const GUIObject& object, const Anima
     // Setting a sequence resets every object but the cGUIObjChildAnimationRoots, these keep what earlier sequences did (0x142344e10)
     const size_t first = object.Type == ObjectType::cGUIObjChildAnimationRoot ? 0 : playback.History.size() - 1;
 
-    // Objects with FixFrame keep their frame when the sequence changes
-    float fixed_elapsed = 0.0f;
+    // Time doesn't pass for objects with FixFrame (cGUIObjRoot::msgPlay, 0x142341fd0)
     const bool fix_frame = properties.get_bool("FixFrame", false);
 
     for (size_t i = 0; i < playback.History.size(); ++i) {
         const auto& item = playback.History[i];
-        fixed_elapsed += item.Elapsed;
 
         const auto* sequence = i >= first ? get_object_sequence(file, object, item.Sequence) : nullptr;
         if (!sequence) {
@@ -346,7 +344,7 @@ PropertyList evaluate_object(GUIFile& file, const GUIObject& object, const Anima
             properties.add(param);
         }
 
-        apply_params(file, *sequence, fix_frame ? fixed_elapsed : item.Elapsed, properties);
+        apply_params(file, *sequence, fix_frame ? playback.FixFrame : item.Elapsed, properties);
     }
 
     return properties;
@@ -360,6 +358,8 @@ AnimationPlayback evaluate_child_animation(GUIFile& file, const GUIObject& objec
     }
 
     bool playing = true;
+    const auto fix_param = file.find_init_param(object, "FixFrame");
+    const bool fix_frame = fix_param && fix_param->Value32 != 0;
 
     const auto apply = [&](KeyEvent::Kind kind, u32 value) {
         switch (kind) {
@@ -404,7 +404,8 @@ AnimationPlayback evaluate_child_animation(GUIFile& file, const GUIObject& objec
         std::vector<KeyEvent> events;
         for (const auto& param : get_params_of(file, *sequence)) {
             const auto collect = [&](KeyEvent::Kind kind) {
-                collect_events(file, param, kind, item.Elapsed, (sequence->Attr & LOOP_ATTR) != 0, sequence->LoopStart, sequence->FrameCount, events);
+                // The child animation of a FixFrame object still runs, but the object never gets to its later keys
+                collect_events(file, param, kind, fix_frame ? playback.FixFrame : item.Elapsed, (sequence->Attr & LOOP_ATTR) != 0, sequence->LoopStart, sequence->FrameCount, events);
             };
 
             if (param.Name == "ChildSequenceId") {
@@ -417,6 +418,9 @@ AnimationPlayback evaluate_child_animation(GUIFile& file, const GUIObject& objec
         }
 
         sort_events(events);
+        if (fix_frame) {
+            std::ranges::for_each(events, [](KeyEvent& event) { event.Time = 0.0f; });
+        }
 
         float now = 0.0f;
         const auto advance = [&](float time) {
