@@ -196,7 +196,7 @@ void GUIFontFilterGradationOverlay::write(BinaryWriter& writer, StringBuffer& bu
     GUIFontFilter::write(writer, buffer);
 
     writer.write(TextureIndex);
-    writer.write(buffer.append_no_duplicate(Name));
+    writer.write(static_cast<u32>(buffer.append_no_duplicate(Name))); // 32 bit here, unlike the other string offsets of MHW
 }
 
 void GUIFontFilterGradationOverlay::write_mhgu(BinaryWriter& writer, StringBuffer& buffer) const {

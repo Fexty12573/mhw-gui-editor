@@ -6,8 +6,8 @@
 GUIKey GUIKey::read(BinaryReader& reader, const GUIHeader& header) {
 	GUIKey key{};
 
-    key.Data = { .Full = reader.read<u32>() };
-    key.CurveOffset = reader.read_skip<u32>(8);
+    key.Data = { .Full = reader.read_skip<u32>(4) };
+    key.CurveOffset = reader.read_skip<u32>(4); // 64 bit, aligned to 8
 
     if (key.CurveOffset != 0) {
         key.Curve = reader.abs_offset_read<hermitecurve>(header.extendDataOffset + key.CurveOffset);
@@ -41,6 +41,7 @@ GUIKey GUIKey::read_mhgu(BinaryReader& reader, const GUIHeaderMHGU& header) {
 
 void GUIKey::write(BinaryWriter& writer, StringBuffer& buffer, KeyValueBuffers& kv_buffers) const {
 	writer.write(Data.Full);
+	writer.write<u32>(0);
 
     if (CurveOffset != 0) {
         if (kv_buffers.ExtendData.empty()) {
@@ -55,8 +56,6 @@ void GUIKey::write(BinaryWriter& writer, StringBuffer& buffer, KeyValueBuffers& 
     } else {
         writer.write<u64>(0);
     }
-    
-	writer.write<u32>(0);
 }
 
 void GUIKey::write_mhgu(BinaryWriter& writer, StringBuffer& buffer, KeyValueBuffers& kv_buffers) const {
