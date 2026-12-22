@@ -19,6 +19,7 @@ struct Command {
 [[nodiscard]] Command make_set_command();
 [[nodiscard]] Command make_copy_command();
 [[nodiscard]] Command make_roundtrip_command();
+[[nodiscard]] Command make_validate_command();
 
 // Adds --compact, for the commands that print JSON
 void add_output_arguments(argparse::ArgumentParser& command);

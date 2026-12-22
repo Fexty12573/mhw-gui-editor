@@ -14,6 +14,7 @@ render     renders the preview of an animation to a PNG (no window, GPU or WARP)
 set        changes init params of objects / instances / object sequences and saves the file
 copy       puts an object / animation / instance of one file into another one, with everything it refers to
 roundtrip  loads, saves and reloads a file and tells whether anything was lost
+validate   checks whether files are sound and says what is wrong where
 ```
 
 ## Building
@@ -30,7 +31,7 @@ once, see "Building" in `mhw-gui-preview-notes.md`. Building just `mhw-gui-cli/m
 ## Conventions
 - **stdout** is the result (JSON, except `tree`), **stderr** is diagnostics (`error:` / `warning:` lines from the file loading code).
   JSON is indented, add `--compact` for one line. Exit codes: `0` ok, `1` the command failed, `2` bad command line,
-  `3` `roundtrip` found a content difference.
+  `3` `roundtrip` found a content difference, `4` `validate` found errors.
 - **Textures** are looked up like in the editor: `<nativePC>/<path>.tex`, then `<chunk>/<path>.tex` (`.rtex` for render targets).
   Give the directories with `--native` / `--chunk` or put them in `./Config.toml` (`--config` for another file). The CLI only
   reads the settings, it never creates a `Config.toml`. In this repository `--chunk corpus` is what you want.
@@ -49,6 +50,7 @@ mhw-gui-cli render corpus/ui/title/title.gui --instance a_title --chunk corpus -
 mhw-gui-cli set    corpus/ui/title/title.gui object:1.PosX=-400 object:1.SclX=0.35 -o title_mod.gui
 mhw-gui-cli render title_mod.gui --instance a_title --chunk corpus --fit -o title_mod.png   # look at the difference
 mhw-gui-cli roundtrip title_mod.gui                                  # did saving keep everything?
+mhw-gui-cli validate title_mod.gui --chunk corpus                    # is the file sound?
 ```
 
 ## render
@@ -153,6 +155,148 @@ buffer only on request). `--animation` keeps the objects, sequences and object s
 animation sequences are the object sequences `objectSequenceIndex + 0 .. sequenceCount-1` (sequenceCount from its animation);
 every object sequence lists its animated params with their key frames (`frame`, `mode`, `value`, `curve` for hermite keys).
 
+## validate
+```
+validate <file|directory>... [--chunk DIR] [--native DIR] [--strict] [--limit N]
+validate --list-checks
+```
+Tells whether files are sound and what exactly is wrong where. Run it on every file you built or changed by hand, with
+`--chunk` so that textures and other `.gui` files are looked for, too. Directories stand for all `.gui` files below them (the
+303 files of the game take about 6 s).
+```
+mhw-gui-cli validate new.gui --chunk corpus
+{ "ok": false, "errors": 1, "warnings": 0, "infos": 0,
+  "files": [ { "file": "new.gui", "ok": false, "errors": 1, "warnings": 0, "infos": 0,
+      "codes": { "texture-missing": 1 },
+      "problems": [ { "severity": "error", "code": "texture-missing", "place": "object:12.Texture",
+                      "message": "Texture is 54321, there is no texture with that ID. -1 is none, there are: 1, 2, 5" } ] } ] }
+```
+- **Exit code** `0` no errors, `4` errors (with `--strict`: errors or warnings, `ok` says the same), `1` the check itself failed
+  (no such file, ...).
+- `error`: the file is broken or contradicts itself. No file of the game has one, so every error is worth fixing.
+  `warning`: hardly any file of the game is like that, look whether it is meant. `info`: no need to do anything.
+- `code` is stable, `place` is the position in the file as the other commands print it: `object:12`, `object:12.PosX`,
+  `objseq:3.PosX`, `instance:3`, `param:7` (an animated param), `initparam:9`, `flow:1`, `flowprocess:0`, `texture:4`, ...,
+  `header` or `file`.
+- At most 20 problems per file and code are listed (`--limit N`, 0 for all), errors first. `codes` has the full counts, `omitted` how
+  many are missing from the list. One mistake can cause several: fix the first ones and run it again.
+- All other commands refuse MHW files they would crash on (cut off, offsets / indices that lead nowhere, trees with loops) with the
+  first problem as `error:` and exit code 1.
+- The rules were measured over the game's files, not read from the engine: a file without problems is built like the game's, that is
+  no proof that the game's code copes with it (it may rely on an instance or object that isn't there anymore). It also says nothing
+  about how things look, that is what `render` is for.
+- **MHGU**: not supported, such files get the error `unsupported-version`. The rules were measured for MHW and the params differ.
+
+The checks, with how often they strike in the 303 files of the game (`--chunk` given):
+
+**Bytes of the file (with an error here the content is not looked at)**
+
+| code | severity | meaning | in the game's files |
+|---|---|---|---|
+| `not-a-gui-file` | error | the file doesn't start with the magic of .gui files | 0 |
+| `unsupported-version` | error | a MHGU file or an unknown version, the checks are for MHW files | 0 |
+| `file-truncated` | error | the file is shorter than its header says | 0 |
+| `file-size` | warning | the file is longer than its header says | 0 |
+| `table-out-of-file` | error | a table isn't inside of the file | 0 |
+| `table-overlap` | error | two tables share bytes | 0 |
+| `table-misaligned` | warning | a table doesn't start at a multiple of 16 | 0 |
+| `unsupported-table` | error | entries in one of the tables that are always empty (flow inputs, actions, fonts, messages, ...) | 0 |
+| `string-out-of-file` | error | a name / path / text isn't inside of the string table | 0 |
+| `string-characters` | warning | a name / path / text has bytes that aren't printable ASCII | 0 |
+| `value-out-of-file` | error | values, a curve or extend data are behind the end of the file | 0 |
+| `value-out-of-table` | warning | values, a curve or extend data are outside of the table they belong to, or misaligned | 2 in 1 file |
+| `param-type-invalid` | error | a param type that doesn't exist | 0 |
+| `font-filter-type` | error | a font filter type of unknown size | 0 |
+| `not-checked` | info | the content wasn't checked because of the errors above, or other files weren't looked for without --chunk / --native | 0 |
+
+**Structure**
+
+| code | severity | meaning | in the game's files |
+|---|---|---|---|
+| `id-duplicate` | error | two entries with the same ID (objects and sequences: in one animation) | 0 |
+| `id-reserved` | warning | an ID that never exists: 0, -1, and 1 for instances (stands for the root in the flows) | 0 |
+| `name-duplicate` | warning | two animations, instances or textures with the same name | 0 |
+| `next-id` | warning | header.instanceID / flowID isn't greater than all IDs in use | 0 |
+| `view-size` | warning | the view size is 0 | 0 |
+| `index-out-of-range` | error | an index or count that goes beyond the table it is about | 0 |
+| `entry-shared` | error | an init param, param or key that belongs to several owners | 0 |
+| `entry-orphaned` | error | an init param, param or key that belongs to nobody | 0 |
+| `animation-layout` | error | the objects / sequences / object sequences of the animations don't follow each other without gaps | 0 |
+| `animation-root` | error | the root object of an animation isn't a cGUIObjRoot, or there is another one below it | 0 |
+| `animation-counts` | error | DrawableObjectNum / AnimateParamNum of an animation don't match its objects | 0 |
+| `object-tree` | error | loops, links to other animations or unreachable objects in the tree of an animation | 0 |
+| `object-order` | warning | the objects of an animation aren't stored in the order of the tree (object, children, next sibling) | 0 |
+| `object-type` | error | an object / instance type that doesn't exist (or an instance type on an object) | 0 |
+| `object-type-unused` | warning | an object / instance type that no file of the game has | 0 |
+| `extend-data` | error | a child animation root / texture set without extend data | 0 |
+| `extend-data-unused` | warning | extend data on a type that doesn't have any | 0 |
+| `animated-param-count` | error | AnimateParamNum of an object isn't the number of animated params in its object sequences | 0 |
+| `use-flag` | warning | the Use flag of an init param doesn't tell whether an object sequence has that param, too | 0 |
+| `vertices` | error | the vertices of the texture sets aren't one gapless range each | 0 |
+| `texture-set-rect` | warning | the rects of a texture set aren't the corners of its quads | 0 |
+| `param-parent` | error | ParentID of a param isn't the object / instance that it animates | 0 |
+| `instance-tree` | error | loops, or instances with several parents | 0 |
+| `start-instance` | error | the start instance doesn't exist or isn't a root | 0 |
+| `execution-params` | error | not one execution param per instance with one key per PROCESS flow | 0 |
+| `flows` | error | not exactly one START and one END, processes that don't belong to one PROCESS flow, wrong start flow | 0 |
+| `flow-not-running` | warning | a flow animates an instance that doesn't run in it | 0 |
+| `flow-frame-count` | warning | TotalFrameCount of a flow process isn't the highest key frame of its params | 0 |
+| `value-count` | error | a param doesn't have one value of the right kind per key | 0 |
+| `key-order` | error | the frames of a param's keys go down | 0 |
+| `key-same-frame` | warning | two keys of a param at the same frame | 19 in 12 files |
+| `key-first-frame` | info | the first key of a param isn't at frame 0 | 134 in 21 files |
+| `key-after-end` | warning | a key behind the last frame of its object sequence | 12 in 1 file |
+| `key-mode` | error | a key mode that doesn't exist | 0 |
+| `key-mode-type` | warning | a key mode that params of this type never have (interpolating a bool or an ID) | 0 |
+| `key-curve` | warning | a HERMITE2 key without a (sane) curve | 4 in 4 files |
+| `loop-start` | warning | the loop of an object sequence / flow process starts behind its end | 2 in 2 files |
+
+**Params**
+
+| code | severity | meaning | in the game's files |
+|---|---|---|---|
+| `param-missing` | warning | an object / instance lacks an init param that all others of its type have | 0 |
+| `param-unexpected` | warning | an init param that no other object / instance of the type (in a file of this kind) has | 0 |
+| `param-unknown` | warning | a param with a name that no file of the game has | 0 |
+| `param-duplicate` | error | the same param twice | 0 |
+| `param-type` | error | a param with another type than everywhere else | 0 |
+| `param-not-on-owner` | warning | an animated / overridden param that the object / instance doesn't have as init param | 0 |
+| `enum-invalid` | error | a value that isn't in the enum of the param | 0 |
+| `enum-unused` | warning | a value of a param that no file of the game has | 0 |
+| `not-finite` | error | a NaN or infinite number | 0 |
+| `huge-value` | warning | a number beyond +-1000000 | 6 in 1 file |
+| `color-range` | warning | a color outside of 0 - 255 | 0 |
+
+**References by ID**
+
+| code | severity | meaning | in the game's files |
+|---|---|---|---|
+| `texture-missing` | error | a texture ID that the file doesn't have | 0 |
+| `font-filter-missing` | error | a font filter ID that neither the file nor common_filter_world.gui (0x01000000 + ID) has | 0 |
+| `resource-missing` | error | a GUI resource ID that the file doesn't have | 0 |
+| `general-resource-missing` | error | a general resource ID that the file doesn't have | 0 |
+| `animation-missing` | error | an animation ID that the file doesn't have | 0 |
+| `sequence-missing` | error | a sequence ID that the child animation of an object doesn't have | 0 |
+| `instance-missing` | error | an instance ID that the file doesn't have | 0 |
+| `object-missing` | error | an object ID that the animation doesn't have | 0 |
+| `reference-dangling` | warning | a missing sequence / instance / object where files of the game have missing ones, too | 13 in 7 files |
+| `animation-cycle` | error | an animation that contains itself as child animation | 0 |
+
+**Other files (the ones that need files only with `--chunk` / `--native`)**
+
+| code | severity | meaning | in the game's files |
+|---|---|---|---|
+| `texture-file-missing` | warning | no .tex / .rtex file for a texture | 30 in 23 files |
+| `texture-size` | warning | InvSize of a texture isn't 1 / size of the .tex file | 0 |
+| `texture-header-size` | info | Width / Height of a texture aren't the size of the .tex file, but InvSize is right | 55 in 42 files |
+| `texture-no-path` | warning | a texture without a path | 3 in 3 files |
+| `path-slash` | warning | a path with forward slashes | 0 |
+| `texture-rect` | warning | mTextureRect goes beyond the texture | 32 in 14 files |
+| `resource-file-missing` | error | no .gui file for a GUI resource | 0 |
+| `resource-file-broken` | error | the .gui file of a GUI resource can't be read | 0 |
+| `effect-file-missing` | warning | no .efx file for an effect resource | 0 |
+| `external-animation-missing` | warning | an animation ID that the .gui file of the GUI resource doesn't have | 1 in 1 file |
+
 ## Internals
 - `mhw-gui-cli/` has the commands (`Cmd*.cpp`), the JSON serializers (`Json.cpp`), argument helpers (`Common.cpp`) and the headless
   renderer (`Offscreen.cpp`: a D3D11 device without a window plus an ImGui context without a platform backend; the preview code
@@ -160,4 +304,7 @@ every object sequence lists its animated params with their key frames (`frame`, 
 - The preview itself lives in `mhw-gui-editor/GUIPreview.cpp` (`GUIPreviewRenderer`). The editor's Preview window and the CLI call
   the same code, so a rendering fix shows up in both.
 - `References.h` is the list of all values that are IDs of other entries (with how sure that is) and finds, resolves and replaces them.
+- `validate`: `ValidateLayout.cpp` checks the raw bytes before anything is parsed, `Validate.cpp` the content of a loaded `GUIFile`
+  (`check_content()`, also usable after an edit in memory) and has the table of all checks. `ReferenceScan.cpp` knows what refers to
+  what by ID, `ParamSchema.cpp` types and enum ranges by param name. `tests/test_validate.py` breaks a real file for every check.
 - Adding a command: write `make_x_command()` returning the argparse parser and the function to run, register it in `Main.cpp`.

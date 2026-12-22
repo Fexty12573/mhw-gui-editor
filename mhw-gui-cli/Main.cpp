@@ -37,6 +37,7 @@ int main(int argc, char** argv) {
     add("set", cli::make_set_command());
     add("copy", cli::make_copy_command());
     add("roundtrip", cli::make_roundtrip_command());
+    add("validate", cli::make_validate_command());
 
     try {
         program.parse_args(argc, argv);

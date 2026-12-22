@@ -21,8 +21,9 @@ void add_resource_arguments(argparse::ArgumentParser& command);
 // Nothing is ever written, unlike the editor the CLI doesn't create a Config.toml.
 [[nodiscard]] Settings get_settings(const argparse::ArgumentParser& command);
 
-// Reads a .gui file. Throws std::runtime_error if it can't be read or isn't a GUI file.
-[[nodiscard]] std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path);
+// Reads a .gui file. Throws std::runtime_error if it can't be read or isn't a GUI file. MHW files whose indices lead nowhere (or in
+// circles) are refused as well, following these would crash, unless `check_indices` is false.
+[[nodiscard]] std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path, bool check_indices = true);
 
 // Adds --output / --in-place / --dry-run / --no-dedupe, for the commands that change a file
 void add_save_arguments(argparse::ArgumentParser& command);
