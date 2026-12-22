@@ -143,6 +143,12 @@
     <ClCompile Include="CmdDump.cpp" />
     <ClCompile Include="CmdRender.cpp" />
     <ClCompile Include="CmdSet.cpp" />
+    <ClCompile Include="CmdNew.cpp" />
+    <ClCompile Include="CmdAdd.cpp" />
+    <ClCompile Include="CmdClone.cpp" />
+    <ClCompile Include="CmdDelete.cpp" />
+    <ClCompile Include="Structure.cpp" />
+    <ClCompile Include="TextureFile.cpp" />
     <ClCompile Include="CmdValidate.cpp" />
     <ClCompile Include="Validate.cpp" />
     <ClCompile Include="ValidateLayout.cpp" />
@@ -155,6 +161,8 @@
     <ClInclude Include="Values.h" />
     <ClInclude Include="Offscreen.h" />
     <ClInclude Include="Commands.h" />
+    <ClInclude Include="Structure.h" />
+    <ClInclude Include="TextureFile.h" />
     <ClInclude Include="Validate.h" />
     <ClInclude Include="ReferenceScan.h" />
     <ClInclude Include="ParamSchema.h" />

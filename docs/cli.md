@@ -12,6 +12,11 @@ tree       object tree of the animations, one line per object
 dump       everything as JSON, objects with their init params, object sequences with their key frames
 render     renders the preview of an animation to a PNG (no window, GPU or WARP)
 set        changes init params of objects / instances / object sequences and saves the file
+new        creates a file with the least that a file needs
+add        adds an object, animation, instance, texture, resource, general resource or flow
+clone      duplicates an object, animation or instance with everything that belongs to it
+delete     deletes the same kinds of things that add adds
+header     changes the view size and the start instance
 roundtrip  loads, saves and reloads a file and tells whether anything was lost
 validate   checks whether files are sound and says what is wrong where
 ```
@@ -94,6 +99,96 @@ win, a missing file is an error. Texture changes are in the same `changes` list,
 The writer rebuilds the file, so it is not byte identical to the input (`roundtrip` shows how far off it is, for the corpus files
 it is the revision time and the layout of the shared value tables) but the content is. Writing a file that was written by the
 tool again is byte identical apart from the revision time.
+
+## Creating and restructuring files: new, add, clone, delete, header
+All of them take `-o out.gui | --in-place | --dry-run` (and `--no-dedupe`), print JSON and write nothing if there is an error.
+**Indices move**: a new object is placed behind its previous sibling, so the indices of all objects behind it change, and
+everything behind something deleted moves up. New instances and table entries go to the end. Use the `index` of the result, and
+`tree` / `dump` again before using older indices. IDs never change.
+
+A window from nothing:
+```
+mhw-gui-cli new -o w.gui --size 1920x1080 --animation window                    # animation "window" (root = object 0), instance null_all, flow main
+mhw-gui-cli add w.gui texture --path ui/common/tex/common00_ID --fit-textures --chunk corpus --in-place         # {"id": 1, ...}
+mhw-gui-cli add w.gui object --type cGUIObjTexture --name bg --animation window --in-place Texture=1 Size=800,500,0,0
+mhw-gui-cli add w.gui object --type cGUIObjPolygon --name bar --parent 0 --in-place PosY=-40 Size=300,8,0,0 VertexColor=255,64,64,255
+mhw-gui-cli add w.gui instance --type cGUIInstAnimation --name window --animation window --in-place PosX=960 PosY=540
+mhw-gui-cli clone w.gui object:2 --name bar2 --in-place PosY=40                 # {"index": 3, "id": 4, ...}
+mhw-gui-cli validate w.gui --chunk corpus && mhw-gui-cli render w.gui --chunk corpus -o w.png
+```
+
+### new
+`new -o out.gui [--size WxH] [--animation NAME] [--flows NAMES] [--3d]`. The flows `Start`, `End` and the PROCESS flows of `--flows`
+(default `main`, the game's windows have `in,main,out`), one animation with its root object and the sequence `DEFAULT`, and the
+start instance `null_all` (`cGUIInstNull`). An existing output file is overwritten. `--3d` sets the attribute of files that are
+placed in the world: their entries have `RotationX/Y/Z` instead of `Rotation`, no `Mask`, and so on. It can't be changed later.
+
+### add
+```
+add <file> object    --type TYPE --name NAME (--parent INDEX | --animation ID|NAME) [--before INDEX] [--id ID] [<param>=<value>...]
+add <file> instance  --type TYPE --name NAME [--animation ID|NAME] [--parent INDEX|-1] [--before INDEX] [--flows NAMES] [--id ID] [<param>=<value>...]
+add <file> animation --name NAME [--id ID]
+add <file> texture   --path ui/... (--size WxH | --fit-textures) [--name NAME] [--render-target] [--id ID]
+add <file> resource  --path ui/... [--id ID]            (another .gui file)
+add <file> general-resource --path ui/... [--id ID]     (an rEffectAsset)
+add <file> flow      --name NAME [--end CONDITION [--end-param N]] [--id ID]
+```
+- The assignments come last (or right behind the kind), in the format of `set` without the target.
+- Result: `kind`, `index`, `id`, `name`; objects and instances also `type`, `parent` and `params` (all init params they ended up
+  with), objects `animation`, instances `runsInFlows`, animations `rootObject` and `sequences`. `derived` lists values the command
+  chose because of others, `warnings` what is probably not intended (a `Texture=9` that doesn't exist, ...).
+- A new object / instance has exactly the init params that its type has in the game's files, with the most common values
+  (`mhw-gui-editor/GUIParamTemplates.h`). They differ between types: `ControlPoint`, the point of the object that `PosX` / `PosY`
+  is about, is the center for a texture but the top left corner for a polygon. An unknown `--type` prints the list of types.
+- Some params exclude each other, assigning one is enough to get the right set: `ColorScale` / `AmbientColor` (`ColorControl=SCALING`),
+  `Saturation` (`ColorControl=ATTRIBUTE`), `ScissorSize` (`Mask=ALPHA`), and instead of `VertexColor` the pairs `VertexColorLeft` /
+  `Right`, `VertexColorUp` / `Down`, the corners `VertexColorLB` / `LT` / `RB` / `RT` or `VertexRGB` + `VertexAlpha`; for texts
+  `FontStyleId` + `Alpha`, `Color` or `RGB` + `Alpha`.
+- `cGUIObjTexture`: with `Texture=<ID>` the texture rect is the whole texture and `Size` the size of the rect, unless assigned.
+- `cGUIObjTextureSet` needs `Texture=<ID>` and one or more `--quad left,top,right,bottom,texLeft,texTop,texRight,texBottom` (position in
+  the object, then texels; swap the texel sides to flip). The vertices are computed from the size in the texture table, so add the
+  texture with the right size first.
+- `cGUIObjChildAnimationRoot` needs `--child-animation ID|NAME`, or `--child-animation ID --resource ID` for an animation of another file
+  (its ID can't be checked). An animation can't contain itself.
+- Instances are placed below the start instance unless `--parent` says otherwise (`-1`: next to it). `--animation` sets `AnimationId`
+  (and `SequenceId` if the animation doesn't have sequence 1). They run in the flows their parent runs in, `--flows in,main` sets it.
+- Names have to be unique: objects in their animation, the others in the file. Paths can be written with `/`, the file gets `\`.
+- Flows: `main` ends never (`INFINITE`), others with their animation (`FLOW_ANIMATION_END`) unless `--end` is given. `FRAME_COUNT` needs
+  `--end-param <frames>`, `ANIMATION_END` needs `--end-param <instance ID>`.
+
+### clone
+```
+clone <file> object:<index>    [--name NAME] [--parent INDEX | --animation ID|NAME] [--before INDEX] [<param>=<value>...]
+clone <file> animation:<index> [--name NAME]
+clone <file> instance:<index>  [--name NAME] [--parent INDEX|-1] [--before INDEX] [<param>=<value>...]
+```
+Everything below the object / instance is cloned too (`count`), with key frames, vertices, and for instances what the flows animate
+and in which they run. The clone is placed right behind the original, or as the last child of another parent. Names that are taken
+get a number (`renamed`: `[{"old", "new"}]`), assignments apply to the topmost entry only.
+
+An object can go to another animation of the file. Its object sequences are fitted to the sequences there (same ID, or else same name)
+and the result says how: `"sequences": {"matched": ["DEFAULT"], "empty": ["FOCUS"], "dropped": ["FADE_IN"]}`; in the *empty* ones nothing
+is animated, the key frames of the *dropped* ones are lost. Cloned instances that refer to each other (`CursorInstID`, `SyncListID`, ...)
+refer to the clones (`remappedReferences`). References to anything else stay the same.
+
+### delete
+`delete <file> <kind>:<index>...` with the kinds `object`, `animation`, `instance`, `texture`, `resource`, `general-resource`, `flow`.
+**All indices are the ones before the call.** Objects and instances go with everything below them:
+`{"removed": [{"target": "object:1", "id", "name", "type", "below": [...]}], "warnings": [...]}`.
+- References that lead nowhere afterwards are kept as they are and listed in `warnings` (`object:3.Texture (bg): Texture is 2, there is
+  no texture with that ID`; the indices in there are the new ones): objects with a deleted texture, instances that play a deleted
+  animation, `cGUIObjChildAnimationRoot`s of it, instances that refer to a deleted one, ... Ones that existed before aren't listed.
+- Not possible: the root object of an animation (delete the animation), the START and END flows, all instances while there is a
+  PROCESS flow, all PROCESS flows while there are instances. If the start instance is deleted, another one without a parent takes over
+  (`startInstance` in the result).
+
+### header
+`header <file> [--size WxH] [--start-instance INDEX|NAME]`: the view size (nothing is moved or scaled) and the root of the instances
+(one without a parent). The result has the list `changes` like `set`.
+
+### MHGU
+These commands refuse MHGU files. What is missing: the MHGU writer loses content of most files (`roundtrip`), the init params of new entries were only measured for MHW, and
+`new` only knows the MHW header.
 
 ## dump
 `dump <file> [--section NAME]... [--animation ID|NAME] [-o out.json]`. Sections: `header animations sequences objects
@@ -250,6 +345,10 @@ The checks, with how often they strike in the 303 files of the game (`--chunk` g
   draws into ImGui's background draw list and the result is read back and written with stb_image_write).
 - The preview itself lives in `mhw-gui-editor/GUIPreview.cpp` (`GUIPreviewRenderer`). The editor's Preview window and the CLI call
   the same code, so a rendering fix shows up in both.
+- What the commands above build on: `GUIFileEdit.cpp` (extract / insert / erase whole trees), `Structure.cpp` (names, IDs, dangling
+  references, dependent params) and the generated `GUIParamTemplatesData.cpp`. `python mhw-gui-editor/data/generate_param_templates.py
+  <chunk>` regenerates it and checks the rules against all files.
+- Tests: `python mhw-gui-cli/tests/test_structure.py --cli <exe> --chunk <chunk>` (`--files 0` for all files of the game).
 - `validate`: `ValidateLayout.cpp` checks the raw bytes before anything is parsed, `Validate.cpp` the content of a loaded `GUIFile`
   (`check_content()`, also usable after an edit in memory) and has the table of all checks. `ReferenceScan.cpp` knows what refers to
   what by ID, `ParamSchema.cpp` types and enum ranges by param name. `tests/test_validate.py` breaks a real file for every check.
