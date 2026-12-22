@@ -450,11 +450,9 @@ def compare_part(source, target, part, before, index, parent, unresolved, compar
         names = [s[2] for s in source.sequences_of(source.animation_of(index))]
         sequences = [names.index(s[2]) if s[2] in names else None for s in target.sequences_of(target.animation_of(part['index']))]
         c.object(index, part['index'], sequences, ids=False)
-        # (a part that comes later can have added a sequence that wasn't animated here)
         dropped = {d['name']: d['animatedObjects'] for d in part['sequences']['dropped']}
         kept = {s[2] for s in target.sequences_of(target.animation_of(part['index']))}
-        c.equal('dropped sequences', {n for n in names if n not in kept}, {n for n in dropped if n not in kept})
-        c.equal('sequences that are not dropped', [], [n for n, animated in dropped.items() if animated and n in kept])
+        c.equal('dropped sequences', {n for n in names if n not in kept}, set(dropped))
     else:
         c.equal('index', target.instances[part['index']][0], part['id'])
         c.instance(index, part['index'], parent, all_ids, unresolved)
@@ -697,6 +695,22 @@ def special_cases(cli, chunk, out):
     check(set(h.process_flows()) == set(target.process_flows()) | flows, '--add-flows added other ones')
     for name in flows:
         check(all(h.execution(i)[name] for i in range(len(target.instances))), '--add-flows: the other instances have to run in it')
+
+    # Saving with shared values turns 0 into -0 here, that doesn't make it another animation
+    log = ui / 'hud/hud_itemLog.gui'
+    copy(cli, log, ['instance:1'], log, output)
+    check(not copy(cli, log, ['instance:1'], output, out / 'special_2.gui')['created'], 'an animation with -0 instead of 0 was copied again')
+
+    # The second object needs a sequence in which the first one only has a flag, that has to be there already
+    hud, mission = ui / 'start_menu/customize_hud.gui', ui / 'leaders/l_mission.gui'
+    result = copy(cli, hud, ['object:80', 'object:107'], mission, output, '--before', 44, '--add-sequences')
+    h, first = Gui(output), result['parts'][0]
+    names = [s[2] for s in h.sequences_of(h.animation_of(first['index']))]
+    source = load(str(hud))
+    old_names = [s[2] for s in source.sequences_of(source.animation_of(80))]
+    for sequence in result['parts'][1]['sequences']['added']:
+        old = source.object_sequences[source.objects[80][8] + old_names.index(sequence['name'])]
+        check(h.object_sequences[h.objects[first['index']][8] + names.index(sequence['name'])][0] == old[0], 'flag in the sequence of another part')
     return problems, checks
 
 

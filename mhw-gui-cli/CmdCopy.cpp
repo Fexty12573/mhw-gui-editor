@@ -26,13 +26,13 @@ bool same_bytes(const T& a, const T& b) {
     return std::memcmp(&a, &b, sizeof(T)) == 0;
 }
 
-// Colors are divided by 255 when they are read and multiplied again when they are written, that isn't exact
+// Colors are divided by 255 when they are read and multiplied again when they are written, that isn't exact.
+// Vectors aren't compared bit by bit: saving with shared values can turn 0 into -0, the two count as the same value there
 bool same_vector(const vector4& a, const vector4& b, bool color) {
-    if (!color) {
-        return same_bytes(a, b);
-    }
+    const auto near_to = [color](float x, float y) {
+        return x == y || same_bytes(x, y) || (color && std::abs(x - y) <= 1e-5f * std::max(std::abs(x), std::abs(y)));
+    };
 
-    const auto near_to = [](float x, float y) { return x == y || std::abs(x - y) <= 1e-5f * std::max(std::abs(x), std::abs(y)); };
     return near_to(a.x, b.x) && near_to(a.y, b.y) && near_to(a.z, b.z) && near_to(a.w, b.w);
 }
 
@@ -337,6 +337,8 @@ private:
     json create_animation(u32 source_index, u32 id);
     Created copy_object(const Part& part);
     Created copy_instance(const Part& part);
+    std::vector<GUISequence> sequences_of(const GUIFile& file, u32 animation) const;
+    void add_sequences(const Part& part);
     json match_sequences(GUIObjectData& data, u32 source_animation, u32 target_animation);
     void add_flows(const GUIInstanceData& data);
     void link_flows();
@@ -367,6 +369,7 @@ private:
     std::vector<u32> m_new_animations;                  // positions in the target
     std::vector<u32> m_new_instances;                   // positions in the target
     std::set<u32> m_new_flows;                          // positions of their flow processes in the target
+    std::map<u32, json> m_added_sequences;              // position of the object in the source -> what --add-sequences added for it
     json m_created = json::array();
     json m_reused = json::array();
     json m_changed_flows = json::array();
@@ -673,22 +676,55 @@ json Copier::create_animation(u32 source_index, u32 id) {
 
 // --- objects
 
+std::vector<GUISequence> Copier::sequences_of(const GUIFile& file, u32 animation) const {
+    const auto& a = file.animations().at(animation);
+    const auto first = file.sequences().begin() + a.SequenceIndex;
+    return { first, first + a.SequenceNum };
+}
+
+// The sequences that animate the objects of the part and that the animation it goes into doesn't have
+void Copier::add_sequences(const Part& part) {
+    const auto source_animation = m_source.find_object_animation(part.Index);
+    const auto target_animation = m_target.find_object_animation(m_options.Parent ? *m_options.Parent : *m_options.Before);
+    if (source_animation < 0 || target_animation < 0) {
+        return; // copy_object() reports it
+    }
+
+    auto data = m_source.extract_object(part.Index);
+    const auto from = sequences_of(m_source, static_cast<u32>(source_animation));
+    for (size_t i = 0; i < from.size(); ++i) {
+        bool animated = false;
+        for_each_object(data, [&](GUIObjectData& object) { animated |= has_content(object.Sequences.at(i)); });
+
+        const auto to = sequences_of(m_target, static_cast<u32>(target_animation));
+        if (!animated || std::ranges::find(to, from[i].Name, &GUISequence::Name) != to.end()) {
+            continue;
+        }
+
+        auto sequence = from[i];
+        std::set<u32> used;
+        for (const auto& s : to) {
+            used.insert(s.ID);
+        }
+
+        if (used.contains(sequence.ID)) {
+            sequence.ID = std::max(1000000u, *used.rbegin() + 1); // the range of the animation's own sequences
+        }
+
+        m_target.add_animation_sequence(static_cast<u32>(target_animation), sequence);
+        m_added_sequences[part.Index].push_back({ { "name", sequence.Name }, { "id", sequence.ID }, { "oldId", from[i].ID } });
+    }
+}
+
 // Object sequences belong to the sequences of the animation by position. The IDs below 1000000 always have the same name, those
 // from there on are numbered per animation, so the name tells which sequence is the same one.
 json Copier::match_sequences(GUIObjectData& data, u32 source_animation, u32 target_animation) {
-    const auto sequences_of = [](const GUIFile& file, u32 index) {
-        const auto& a = file.animations()[index];
-        const auto first = file.sequences().begin() + a.SequenceIndex;
-        return std::vector<GUISequence>(first, first + a.SequenceNum);
-    };
-
     const auto from = sequences_of(m_source, source_animation);
-    auto to = sequences_of(m_target, target_animation);
+    const auto to = sequences_of(m_target, target_animation);
     const auto position = [](const std::vector<GUISequence>& sequences, const std::string& name) {
-        return static_cast<size_t>(std::ranges::find_if(sequences, [&](const GUISequence& s) { return s.Name == name; }) - sequences.begin());
+        return static_cast<size_t>(std::ranges::find(sequences, name, &GUISequence::Name) - sequences.begin());
     };
 
-    json added = json::array();
     json dropped = json::array();
     std::string dropped_names;
     for (size_t i = 0; i < from.size(); ++i) {
@@ -698,23 +734,6 @@ json Copier::match_sequences(GUIObjectData& data, u32 source_animation, u32 targ
 
         u32 animated = 0;
         for_each_object(data, [&](GUIObjectData& object) { animated += has_content(object.Sequences.at(i)); });
-        if (animated > 0 && m_options.AddSequences) {
-            auto sequence = from[i];
-            std::set<u32> used;
-            for (const auto& s : to) {
-                used.insert(s.ID);
-            }
-
-            if (used.contains(sequence.ID)) {
-                sequence.ID = std::max(1000000u, *used.rbegin() + 1); // the range of the animation's own sequences
-            }
-
-            m_target.add_animation_sequence(target_animation, sequence);
-            to = sequences_of(m_target, target_animation);
-            added.push_back({ { "name", sequence.Name }, { "id", sequence.ID }, { "oldId", from[i].ID } });
-            continue;
-        }
-
         dropped.push_back({ { "name", from[i].Name }, { "oldId", from[i].ID }, { "animatedObjects", animated } });
         if (animated > 0) {
             dropped_names += (dropped_names.empty() ? "" : ", ") + from[i].Name;
@@ -744,12 +763,7 @@ json Copier::match_sequences(GUIObjectData& data, u32 source_animation, u32 targ
         object.Sequences = std::move(sequences);
     });
 
-    json result = { { "matched", std::move(matched) }, { "dropped", std::move(dropped) }, { "empty", std::move(empty) } };
-    if (!added.empty()) {
-        result["added"] = std::move(added);
-    }
-
-    return result;
+    return { { "matched", std::move(matched) }, { "dropped", std::move(dropped) }, { "empty", std::move(empty) } };
 }
 
 // An animation that plays itself, directly or through others, never ends. No file of the game has one.
@@ -794,6 +808,10 @@ Copier::Created Copier::copy_object(const Part& part) {
     const auto old_name = data.Object.Name;
 
     auto sequences = match_sequences(data, static_cast<u32>(source_animation), static_cast<u32>(target_animation));
+    if (const auto it = m_added_sequences.find(part.Index); it != m_added_sequences.end()) {
+        sequences["added"] = it->second;
+    }
+
     for_each_object(data, [&](GUIObjectData& object) {
         translate(object_references(object), "object '" + object.Object.Name + "'");
     });
@@ -1142,8 +1160,13 @@ void Copier::copy(const std::vector<Part>& parts) {
         map_animation(id);
     }
 
+    // Sequences before the first object, so that the objects keep what they have in those that another part needs.
     // Flows before the first instance, a new flow runs everything that is there
     for (const auto& part : parts) {
+        if (part.Kind == PartKind::Object && m_options.AddSequences) {
+            add_sequences(part);
+        }
+
         if (part.Kind == PartKind::Instance && m_options.AddFlows) {
             add_flows(m_source.extract_instance(part.Index));
         }
