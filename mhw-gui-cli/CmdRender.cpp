@@ -87,6 +87,11 @@ json stats_to_json(const PreviewStats& stats, const PreviewLibrary& library) {
         approximations[what] = count;
     }
 
+    json missing_animations = json::object();
+    for (const auto& [what, count] : stats.MissingAnimations) {
+        missing_animations[what] = count;
+    }
+
     json missing_files = json::array();
     for (const auto& path : stats.MissingFiles) {
         missing_files.push_back({ { "path", path }, { "reason", library.get_error(path) } });
@@ -98,6 +103,7 @@ json stats_to_json(const PreviewStats& stats, const PreviewLibrary& library) {
         { "bounds", bounds_to_json(stats.Area) }, // of everything that was drawn, in image pixels (before clipping)
         { "missingTextures", std::move(missing) },
         { "missingFiles", std::move(missing_files) }, // other .gui files whose animations are used
+        { "missingAnimations", std::move(missing_animations) }, // references to animations that don't exist
         { "unsupportedObjects", std::move(unsupported) }, // visible, but the preview can't draw them yet
         { "approximations", std::move(approximations) }, // drawn, but not exactly like in the game
     };

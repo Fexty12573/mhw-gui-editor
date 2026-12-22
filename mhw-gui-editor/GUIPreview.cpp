@@ -863,6 +863,7 @@ GUIPreviewRenderer::AnimationRef GUIPreviewRenderer::find_animation(GUIFile& fil
 
         const auto resource = std::ranges::find(file.resources(), resource_id, &GUIResource::ID);
         if (resource == file.resources().end()) {
+            ++m_stats.MissingAnimations["resource " + std::to_string(resource_id) + ", animation " + std::to_string(animation_id)];
             return { &file, nullptr };
         }
 
@@ -874,7 +875,13 @@ GUIPreviewRenderer::AnimationRef GUIPreviewRenderer::find_animation(GUIFile& fil
     }
 
     const auto it = std::ranges::find(source->animations(), animation_id, &GUIAnimation::ID);
-    return { source, it != source->animations().end() ? &*it : nullptr };
+    if (it == source->animations().end()) {
+        const auto* path = m_library ? m_library->find_gui_path(source) : nullptr;
+        ++m_stats.MissingAnimations[(path ? *path + ", " : "") + "animation " + std::to_string(animation_id)];
+        return { source, nullptr };
+    }
+
+    return { source, &*it };
 }
 
 void GUIPreviewRenderer::measure_sequence(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const AnimationPlayback& playback, float speed) {
@@ -1349,6 +1356,11 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
                 measure_rect(get_control_point_rect(props.get_u32("ControlPoint", 0), { size->x, size->y }));
             }
         } else if (m_text) {
+            // The game switches between two more sets of these (Normal..., Adjust...), what it goes by isn't known
+            if (obj.Type == ObjectType::cGUIObjSizeAdjustMessage) {
+                ++m_stats.Approximations["cGUIObjSizeAdjustMessage (Normal... / Adjust... ignored)"];
+            }
+
             draw_text(file, obj, props, ctx);
         } else {
             ++m_stats.UnsupportedObjects[obj.Type];

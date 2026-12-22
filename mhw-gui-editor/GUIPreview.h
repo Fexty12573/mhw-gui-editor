@@ -168,6 +168,7 @@ struct PreviewStats {
 	std::map<std::string, u32> Approximations;		// things that are drawn, but not exactly like the game does
 	std::set<std::pair<const GUIFile*, u32>> MissingTextures; // GUITexture IDs used by drawn objects whose texture isn't loaded
 	std::set<std::string> MissingFiles;				// other .gui files that could not be loaded
+	std::map<std::string, u32> MissingAnimations;	// references to animations that their file doesn't have
 	std::vector<Instance> Instances;
 	std::vector<Text> Texts;
 
