@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
     add("delete", cli::make_delete_command());
     add("header", cli::make_header_command());
     add("roundtrip", cli::make_roundtrip_command());
+    add("validate", cli::make_validate_command());
 
     try {
         program.parse_args(argc, argv);

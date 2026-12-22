@@ -38,7 +38,7 @@ int run_new(const argparse::ArgumentParser& command) {
     json flows = json::array();
     std::istringstream names(command.get<std::string>("--flows"));
     for (std::string name; std::getline(names, name, ',');) {
-        flows.push_back(entry_to_json(file->flows(), add_flow(*file, name, {}, "")));
+        flows.push_back(entry_to_json(file->flows(), add_flow(*file, name)));
     }
 
     if (flows.empty()) {

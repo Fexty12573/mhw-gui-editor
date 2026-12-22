@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Common.h"
+#include "Validate.h"
 
 #include "BinaryReader.h"
 #include "BinaryWriter.h"
@@ -58,9 +59,14 @@ Settings get_settings(const argparse::ArgumentParser& command) {
     return settings;
 }
 
-std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path) {
+std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path, bool check_indices) {
     if (!std::filesystem::is_regular_file(path)) {
         throw std::runtime_error("No such file: " + path.string());
+    }
+
+    // The loader trusts all offsets and counts
+    if (const auto bytes = read_file_bytes(path); is_mhw_file(bytes)) {
+        require_loadable(bytes, path);
     }
 
     auto file = std::make_unique<GUIFile>();
@@ -77,6 +83,10 @@ std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path) {
     }
 
     file->update_indices();
+    if (check_indices && !file->is_mhgu()) {
+        require_sane_indices(*file, path);
+    }
+
     return file;
 }
 

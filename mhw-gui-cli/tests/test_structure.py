@@ -11,6 +11,7 @@ import concurrent.futures
 import json
 import pathlib
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,8 +49,29 @@ class Cli:
         check(expected in result.stderr, f'{text}: "{expected}" is not in the message: {result.stderr.strip()[:400]}')
         check(not pathlib.Path(output).exists(), f'{text}: wrote a file in spite of the error')
 
+    def validate(self, file):
+        """The problems validate finds, without the infos"""
+        result = self.run('validate', file, '--limit', 0, '--compact')
+        check(result.returncode in (0, 4), f'validate {file}: {result.stderr.strip()[:400]}')
+        return [p for p in json.loads(result.stdout)['files'][0]['problems'] if p['severity'] != 'info']
+
     def dump(self, file):
         return self.ok('dump', file, '--compact')
+
+
+DANGLING = {'texture-missing', 'font-filter-missing', 'resource-missing', 'general-resource-missing', 'animation-missing', 'sequence-missing',
+            'instance-missing', 'object-missing', 'reference-dangling'}
+
+
+def check_dangling(cli, before, file, result):
+    """The warnings of delete are the references that validate finds, and nothing else is wrong with the file"""
+    problems = cli.validate(file)
+    check(not any(p['severity'] == 'error' and p['code'] not in DANGLING for p in problems), f'errors after deleting: {problems[:3]}')
+    if any(p['code'] in DANGLING for p in before):
+        return  # not only the new ones
+    places = sorted(p['place'] for p in problems if p['code'] in DANGLING)
+    warned = sorted(re.split(r' \(|: ', w)[0] for w in result.get('warnings', []) if not w.startswith('The flow '))
+    check(places == warned, f'dangling references: validate has {places[:8]}, delete {warned[:8]}')
 
 
 def values(entry):
@@ -201,6 +223,7 @@ def build_window(cli, directory, chunk, is_3d):
     check('VertexColorRight' in made['params'] and 'VertexColor' not in made['params'], 'vertex colors')
 
     check(cli.ok('roundtrip', f, '--compact')['sameContentAfterReload'], 'roundtrip')
+    check(not cli.validate(f), f'problems of a file from nothing: {cli.validate(f)[:4]}')
     if not is_3d:
         drawn = cli.ok('render', f, '-o', directory / 'window.png', '--animation', 'main', '--software', '--chunk', chunk, '--compact')
         check(drawn['stats']['quads'] >= 4 and not drawn['stats']['missingTextures'], f'nothing to see: {drawn["stats"]}')
@@ -312,7 +335,8 @@ def test_delete(cli, directory, chunk):
     out = directory / 'deleted.gui'
     result = cli.ok('delete', f, 'texture:1', 'animation:1', '-o', out)
     text = '\n'.join(result.get('warnings', []))
-    check(len(result['removed']) == 2 and "'picture'" in text and "'shows'" in text and "'plays'" in text and len(result['warnings']) == 3, f'warnings: {text}')
+    check_dangling(cli, [], out, result)
+    check(len(result['removed']) == 2 and "(picture)" in text and "(shows)" in text and "(plays)" in text and len(result['warnings']) == 3, f'warnings: {text}')
     check_structure(cli.dump(out))
 
     # An object together with its parent, and one behind them: the indices are the ones before the call
@@ -358,6 +382,8 @@ def test_clone(cli, directory, chunk):
     alone = cli.ok('clone', f, 'instance:3', '-o', out)
     check('remappedReferences' not in alone, 'the cursor was not cloned')
 
+    check(not cli.validate(f), 'problems of the file')
+
     # Position, dependent params
     result = cli.ok('clone', f, 'object:1', '--name', 'gradient', '-o', out, 'VertexColorUp=1,2,3,255')
     d = cli.dump(out)
@@ -401,6 +427,7 @@ def test_game_file(cli, directory, file):
     base, cloned, restored = (directory / f'{file.stem}-{kind}.gui' for kind in ('base', 'clone', 'restored'))
     cli.run('roundtrip', file, '-o', base)  # what the writer makes of the file
     d = cli.dump(base)
+    known = cli.validate(base)
     if d['header']['format'] != 'MHW':
         cli.fails(cloned, 'MHGU', 'clone', file, 'animation:0')
         cli.fails(cloned, 'MHGU', 'add', file, 'animation', '--name', 'x')
@@ -420,6 +447,8 @@ def test_game_file(cli, directory, file):
         result = cli.ok('clone', base, where, '-o', cloned)
         c = cli.dump(cloned)
         check_structure(c)
+        problems = [p for p in cli.validate(cloned) if p['code'] not in {k['code'] for k in known}]
+        check(not problems, f'{where}: problems of the clone: {problems[:3]}')
         table = kind + 's'
         entry = c[table][result['index']]
         check((entry['id'], entry['name']) == (result['id'], result['name']), f'{where}: result')
@@ -465,7 +494,8 @@ def test_game_file(cli, directory, file):
     children = [i for i in range(len(d['instances'])) if i != d['header']['startInstanceIndex']]
     victims += [('instance', rng.choice(children))] if children else []
     if victims:
-        cli.ok('delete', base, *(f'{k}:{i}' for k, i in victims), '-o', cloned)
+        deleted = cli.ok('delete', base, *(f'{k}:{i}' for k, i in victims), '-o', cloned)
+        check_dangling(cli, known, cloned, deleted)
         c = cli.dump(cloned)
         check_structure(c)
         gone = {i for k, v in victims if k == 'object' for i in tree(d['objects'], v)}

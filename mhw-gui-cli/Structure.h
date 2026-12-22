@@ -2,7 +2,6 @@
 
 #include "Common.h"
 
-#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -89,18 +88,21 @@ template<class T>
     return wanted.value_or(highest + 1);
 }
 
-// Whether the param of an instance holds the ID of another instance
-[[nodiscard]] bool is_instance_reference(const GUIInitParam& param);
-
 // Whether an animation shows another one through its cGUIObjChildAnimationRoot objects (or is the same)
 [[nodiscard]] bool animation_contains(const GUIFile& file, u32 animation_id, u32 contained_id);
 
-// References by ID that lead nowhere: textures, resources, animations, sequences, instances, objects.
-// Key: identifies the reference by IDs, so that the file before and after an edit can be compared. Value: description with indices.
-[[nodiscard]] std::map<std::string, std::string> find_dangling_references(const GUIFile& file);
+// References to something in the file that doesn't exist (see ReferenceScan.h)
+struct DanglingReference {
+    std::string Target;     // what is missing, by IDs only: "texture 12"
+    std::string Place;      // "object:3.Texture"
+    std::string Message;
+};
 
-// Descriptions of the references that `before` didn't have
-[[nodiscard]] std::vector<std::string> new_dangling_references(const std::map<std::string, std::string>& before, const GUIFile& after);
+[[nodiscard]] std::vector<DanglingReference> find_dangling_references(const GUIFile& file);
+
+// Messages of the references whose target is missing since `before`, and of all of the new `entry` ("object:12")
+[[nodiscard]] std::vector<std::string> new_dangling_references(const std::vector<DanglingReference>& before, const GUIFile& after,
+    const std::string& entry = "");
 
 // {"index", "id", "name"}
 template<class T>
@@ -111,8 +113,9 @@ template<class T>
 // Adds "warnings" if there are any
 void add_warnings(json& result, const std::vector<std::string>& warnings);
 
-// Adds a PROCESS flow, `end` is empty for the usual condition: "main" never ends, others end with their animation. Returns its index.
-u32 add_flow(GUIFile& file, const std::string& name, std::optional<u32> id, const std::string& end, bool runs = true);
+// Adds a PROCESS flow, `end` is empty for the usual condition: "main" never ends, others end with their animation. `end_param` is what
+// the condition is about: a number of frames, the ID of an instance. Returns its index.
+u32 add_flow(GUIFile& file, const std::string& name, std::optional<u32> id = {}, const std::string& end = "", std::optional<u32> end_param = {});
 
 // Adds an animation that consists of the root object and the sequence DEFAULT
 u32 add_animation(GUIFile& file, const std::string& name, std::optional<u32> id);

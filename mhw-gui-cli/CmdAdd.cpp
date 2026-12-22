@@ -22,7 +22,7 @@ const std::map<std::string, std::vector<const char*>> KIND_OPTIONS = {
     { "texture", { "--path", "--name", "--id", "--size", "--fit-textures", "--render-target" } },
     { "resource", { "--path", "--id" } },
     { "general-resource", { "--path", "--id", "--type" } },
-    { "flow", { "--name", "--id", "--end" } },
+    { "flow", { "--name", "--id", "--end", "--end-param" } },
 };
 
 void check_options(const argparse::ArgumentParser& command, const std::string& kind) {
@@ -87,8 +87,8 @@ std::string parse_path(const argparse::ArgumentParser& command, const char* exam
     return path;
 }
 
-void warn_about_missing(std::vector<std::string>& warnings, const std::map<std::string, std::string>& before, const GUIFile& file) {
-    for (auto& text : new_dangling_references(before, file)) {
+void warn_about_missing(std::vector<std::string>& warnings, const std::vector<DanglingReference>& before, const GUIFile& file, const std::string& entry) {
+    for (auto& text : new_dangling_references(before, file, entry)) {
         warnings.push_back(std::move(text));
     }
 }
@@ -320,7 +320,7 @@ void add_object(GUIFile& file, const argparse::ArgumentParser& command, json& re
 
     const auto old_references = find_dangling_references(file);
     const auto index = file.insert_object_tree(static_cast<u32>(parent), before, data).Index;
-    warn_about_missing(warnings, old_references, file);
+    warn_about_missing(warnings, old_references, file, "object:" + std::to_string(index));
 
     result.update(entry_to_json(file.objects(), index));
     result["type"] = enum_to_string(type);
@@ -422,7 +422,7 @@ void add_instance(GUIFile& file, const argparse::ArgumentParser& command, json& 
 
     const auto old_references = find_dangling_references(file);
     const auto index = file.insert_instance_tree(parent, before, data).Index;
-    warn_about_missing(warnings, old_references, file);
+    warn_about_missing(warnings, old_references, file, "instance:" + std::to_string(index));
 
     result.update(entry_to_json(file.instances(), index));
     result["type"] = enum_to_string(type);
@@ -553,9 +553,15 @@ int run_add(const argparse::ArgumentParser& command) {
     } else if (kind == "general-resource") {
         add_general_resource(*file, command, result);
     } else {
-        const auto index = add_flow(*file, text_of(command, "--name"), id_of(command), text_of(command, "--end"));
+        const auto old_references = find_dangling_references(*file);
+        const auto index = add_flow(*file, text_of(command, "--name"), id_of(command), text_of(command, "--end"),
+            command.is_used("--end-param") ? std::optional(parse_id(command.get<std::string>("--end-param"))) : std::nullopt);
         result.update(entry_to_json(file->flows(), index));
         result["flowProcess"] = file->flows()[index].FlowProcessIndex;
+        for (auto& text : new_dangling_references(old_references, *file)) {
+            warnings.push_back(std::move(text)); // --end-param
+        }
+
         result["endCondition"] = enum_to_string(file->flow_processes()[file->flows()[index].FlowProcessIndex].EndCondition);
     }
 
@@ -577,7 +583,7 @@ Command make_add_command() {
         "  add <file> instance  --type cGUIInstAnimation --name x --animation ID|NAME [--parent INDEX] [--before INDEX] [PosX=10 ...]\n"
         "  add <file> texture   --path ui/road/coin (--size WxH | --fit-textures) [--name x]\n"
         "  add <file> resource | general-resource  --path ui/...\n"
-        "  add <file> flow      --name x [--end CONDITION]\n"
+        "  add <file> flow      --name x [--end CONDITION [--end-param N]]\n"
         "The assignments have to be the last arguments or follow the kind directly.");
     parser->add_argument("file").help("The .gui file");
     parser->add_argument("kind").help("object, animation, instance, texture, resource, general-resource or flow");
@@ -605,6 +611,8 @@ Command make_add_command() {
     parser->add_argument("--end").metavar("CONDITION")
         .help("Flows: FLOW_ANIMATION_END, FRAME_COUNT, INFINITE, CHANGE_VARIABLE or ANIMATION_END. INFINITE for main if not given, "
             "else FLOW_ANIMATION_END");
+    parser->add_argument("--end-param").metavar("N")
+        .help("Flows: the number of frames for FRAME_COUNT, the ID of the instance whose animation ends for ANIMATION_END");
     add_save_arguments(*parser);
     add_resource_arguments(*parser);
     add_output_arguments(*parser);

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Commands.h"
+#include "ReferenceScan.h"
 #include "Structure.h"
 
 #include <algorithm>
@@ -241,26 +242,33 @@ void clone_instance(GUIFile& file, const argparse::ArgumentParser& command, cons
     const auto inserted = file.insert_instance_tree(parent, before, data);
 
     // Instances that refer to each other (list and cursor, ...) refer to the clones now if both were cloned
-    json remapped = json::array();
-    std::set<u32> new_ids;
-    for (const auto& [old_id, new_id] : inserted.Ids) {
-        new_ids.insert(new_id);
+    struct Remap {
+        size_t Instance;
+        std::string Param;
+    };
+
+    std::vector<Remap> remaps;
+    std::map<std::string, size_t> clones; // "instance:12." -> 12
+    for (size_t i = 0; i < file.instances().size(); ++i) {
+        if (std::ranges::any_of(inserted.Ids, [&](const auto& ids) { return ids.second == file.instances()[i].ID; })) {
+            clones.emplace("instance:" + std::to_string(i) + ".", i);
+        }
     }
 
-    for (size_t i = 0; i < file.instances().size(); ++i) {
-        const auto& instance = file.instances()[i];
-        if (!new_ids.contains(instance.ID)) {
-            continue;
+    for_each_reference(file, [&](const GUIReference& reference) {
+        const auto clone = clones.find(reference.Place.substr(0, reference.Place.find('.') + 1));
+        if (reference.Target == GUIReference::Kind::Instance && clone != clones.end() && inserted.Ids.contains(static_cast<u32>(reference.Id)) &&
+            !(clone->second == inserted.Index && is_assigned(options.Assignments, reference.Param))) {
+            remaps.push_back({ clone->second, reference.Param });
         }
+    });
 
-        for (auto& p : file.get_init_params(instance)) {
-            const auto it = inserted.Ids.find(p.Value32);
-            const bool assigned = i == inserted.Index && is_assigned(options.Assignments, p.Name);
-            if (is_instance_reference(p) && it != inserted.Ids.end() && !assigned) {
-                p.Value32 = it->second;
-                remapped.push_back({ { "target", "instance:" + std::to_string(i) }, { "param", p.Name }, { "old", it->first }, { "new", it->second } });
-            }
-        }
+    json remapped = json::array();
+    for (const auto& [instance, name] : remaps) {
+        auto& param = *file.find_init_param(file.instances()[instance], name);
+        const auto old_id = param.Value32;
+        param.Value32 = inserted.Ids.at(old_id);
+        remapped.push_back({ { "target", "instance:" + std::to_string(instance) }, { "param", name }, { "old", old_id }, { "new", param.Value32 } });
     }
 
     result.update(entry_to_json(file.instances(), inserted.Index));

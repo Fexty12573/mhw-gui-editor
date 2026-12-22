@@ -1,11 +1,12 @@
 #include "pch.h"
 #include "Structure.h"
+#include "ReferenceScan.h"
 #include "Values.h"
 
 #include "GUIParamTemplates.h"
 
 #include <algorithm>
-#include <array>
+#include <map>
 #include <stdexcept>
 
 namespace cli {
@@ -51,14 +52,6 @@ std::set<u32> ids_of(const std::vector<T>& table) {
     }
 
     return ids;
-}
-
-std::span<const GUIInitParam> init_params_of(const GUIFile& file, u32 first, u32 count) {
-    if (static_cast<size_t>(first) + count > file.init_params().size()) {
-        return {};
-    }
-
-    return { file.init_params().data() + first, count };
 }
 
 } // namespace
@@ -252,12 +245,6 @@ std::set<std::string> object_names(const GUIFile& file, const GUIAnimation& anim
     return names;
 }
 
-bool is_instance_reference(const GUIInitParam& param) {
-    // In the files of the game these are the ID of an instance or -1
-    static constexpr std::array<std::string_view, 4> NAMES = { "CursorID", "GaugeID", "SyncListID", "SyncCursorID" };
-    return param.Type == ParamType::INT && (param.Name.contains("InstID") || std::ranges::find(NAMES, param.Name) != NAMES.end());
-}
-
 bool animation_contains(const GUIFile& file, u32 animation_id, u32 contained_id) {
     std::set<u32> seen;
     std::vector<u32> open = { animation_id };
@@ -285,168 +272,94 @@ bool animation_contains(const GUIFile& file, u32 animation_id, u32 contained_id)
     return false;
 }
 
-std::map<std::string, std::string> find_dangling_references(const GUIFile& file) {
-    std::map<std::string, std::string> result;
-
+std::vector<DanglingReference> find_dangling_references(const GUIFile& file) {
     const auto textures = ids_of(file.textures());
     const auto resources = ids_of(file.resources());
     const auto general_resources = ids_of(file.general_resources());
     const auto instances = ids_of(file.instances());
 
-    std::map<u32, const GUIAnimation*> animations;
-    for (const auto& anim : file.animations()) {
-        animations.emplace(anim.ID, &anim);
+    std::set<u32> font_filters;
+    for (const auto& filter : file.font_filters()) {
+        if (filter) {
+            font_filters.insert(filter->ID);
+        }
     }
 
-    // The entry with the reference: a key that stays the same if indices change, and how to call it
-    struct Source {
-        std::string Key;
-        std::string Name;
-    };
+    std::map<s32, const GUIAnimation*> animations;
+    for (const auto& anim : file.animations()) {
+        animations.emplace(static_cast<s32>(anim.ID), &anim);
+    }
 
-    const auto report = [&](const Source& source, const std::string& param, u32 id, const std::string& what) {
-        const auto value = std::to_string(static_cast<s32>(id));
-        result.emplace(source.Key + "/" + param + "/" + value, source.Name + ": " + param + " refers to the " + what + " with ID " + value +
-            ", which doesn't exist");
-    };
+    std::vector<DanglingReference> result;
+    for_each_reference(file, [&](const GUIReference& reference) {
+        using Kind = GUIReference::Kind;
 
-    const auto check_value = [&](const Source& source, const std::string& param, ParamType type, u32 id) {
-        if (id == NONE) {
+        const auto id = static_cast<u32>(reference.Id);
+        const auto it = reference.Owner.ResourceId == -1 ? animations.find(reference.Owner.AnimationId) : animations.end();
+        const auto owner = it == animations.end() ? nullptr : it->second;
+
+        // Null if the target exists or is in another file
+        const char* missing = nullptr;
+        std::string of;
+        switch (reference.Target) {
+        case Kind::Texture: missing = textures.contains(id) ? nullptr : "texture"; break;
+        case Kind::FontFilter: missing = reference.Id >= COMMON_FONT_FILTER || font_filters.contains(id) ? nullptr : "font filter"; break;
+        case Kind::Resource: missing = resources.contains(id) ? nullptr : "resource"; break;
+        case Kind::GeneralResource: missing = general_resources.contains(id) ? nullptr : "general resource"; break;
+        case Kind::Instance: missing = instances.contains(id) ? nullptr : "instance"; break;
+        case Kind::Animation: missing = reference.Owner.ResourceId != -1 || animations.contains(static_cast<s32>(id)) ? nullptr : "animation"; break;
+        case Kind::Sequence:
+            if (owner) {
+                const auto first = file.sequences().begin() + owner->SequenceIndex;
+                missing = std::any_of(first, first + owner->SequenceNum, [&](const GUISequence& s) { return s.ID == id; }) ? nullptr : "sequence";
+                of = " in animation '" + owner->Name + "'";
+            }
+
+            break;
+        case Kind::Object:
+            if (owner) {
+                const auto first = file.objects().begin() + owner->RootObjectIndex;
+                missing = std::any_of(first, first + owner->ObjectNum, [&](const GUIObject& o) { return o.ID == id; }) ? nullptr : "object";
+                of = " in animation '" + owner->Name + "'";
+            }
+
+            break;
+        }
+
+        if (!missing) {
             return;
         }
 
-        if (type == ParamType::TEXTURE && !textures.contains(id)) {
-            report(source, param, id, "texture");
-        } else if (type == ParamType::GUIRESOURCE && !resources.contains(id)) {
-            report(source, param, id, "resource");
-        } else if (type == ParamType::GENERALRESOURCE && !general_resources.contains(id)) {
-            report(source, param, id, "general resource");
-        }
-    };
-
-    for (const auto& anim : file.animations()) {
-        for (u32 i = 0; i < anim.ObjectNum; ++i) {
-            const auto index = anim.RootObjectIndex + i;
-            const auto& object = file.objects().at(index);
-            const Source source = { "object/" + std::to_string(anim.ID) + "/" + std::to_string(object.ID),
-                "object:" + std::to_string(index) + " '" + object.Name + "'" };
-
-            for (const auto& p : init_params_of(file, object.InitParamIndex, object.InitParamNum)) {
-                check_value(source, p.Name, p.Type, p.Value32);
-            }
-
-            for (u32 s = 0; s < anim.SequenceNum && static_cast<size_t>(object.ObjectSequenceIndex) + s < file.object_sequences().size(); ++s) {
-                const auto& sequence = file.object_sequences()[object.ObjectSequenceIndex + s];
-                const Source sequence_source = { source.Key + "/" + std::to_string(s),
-                    "objseq:" + std::to_string(object.ObjectSequenceIndex + s) + " of " + source.Name };
-
-                for (const auto& p : init_params_of(file, sequence.InitParamIndex, sequence.InitParamNum)) {
-                    check_value(sequence_source, p.Name, p.Type, p.Value32);
-                }
-
-                for (u32 p = 0; p < sequence.ParamNum && static_cast<size_t>(sequence.ParamIndex) + p < file.params().size(); ++p) {
-                    const auto& param = file.params()[sequence.ParamIndex + p];
-                    if (const auto values = std::get_if<std::vector<u32>>(&param.Values)) {
-                        for (const auto value : *values) {
-                            check_value(sequence_source, param.Name, param.Type, value);
-                        }
-                    }
-                }
-            }
-
-            if (object.Type == ObjectType::cGUIObjChildAnimationRoot && object.ExtendDataOffset != -1) {
-                const auto& data = object.ExtendData.ChildAnimationRoot;
-                if (data.GUIResourceId != -1) {
-                    if (!resources.contains(static_cast<u32>(data.GUIResourceId))) {
-                        report(source, "its child animation", static_cast<u32>(data.GUIResourceId), "resource");
-                    }
-                } else if (!animations.contains(static_cast<u32>(data.AnimationId))) {
-                    report(source, "its child animation", static_cast<u32>(data.AnimationId), "animation");
-                }
-            }
-        }
-    }
-
-    // The animation of this file that an instance plays
-    std::map<u32, const GUIAnimation*> played;
-    const auto source_of = [](const GUIInstance& instance, size_t index) {
-        return Source{ "instance/" + std::to_string(instance.ID), "instance:" + std::to_string(index) + " '" + instance.Name + "'" };
-    };
-
-    for (size_t i = 0; i < file.instances().size(); ++i) {
-        const auto& instance = file.instances()[i];
-        const auto params = init_params_of(file, instance.InitParamIndex, instance.InitParamNum);
-        const auto value_of = [&](std::string_view name) {
-            const auto it = std::ranges::find_if(params, [&](const GUIInitParam& p) { return p.Name == name; });
-            return it == params.end() ? NONE : it->Value32;
+        std::string name;
+        const auto index_of = [&](std::string_view kind) {
+            return reference.Place.starts_with(kind) ? std::strtoul(reference.Place.c_str() + kind.size(), nullptr, 10) : ULONG_MAX;
         };
 
-        const auto animation = value_of("AnimationId");
-        if (animation == NONE || value_of("ResourceId") != NONE) {
-            continue; // none, or one of another file
+        if (const auto object = index_of("object:"); object < file.objects().size()) {
+            name = " (" + file.objects()[object].Name + ")";
+        } else if (const auto instance = index_of("instance:"); instance < file.instances().size()) {
+            name = " (" + file.instances()[instance].Name + ")";
         }
 
-        const auto it = animations.find(animation);
-        if (it == animations.end()) {
-            report(source_of(instance, i), "AnimationId", animation, "animation");
-            continue;
-        }
-
-        played[instance.ID] = it->second;
-
-        const auto sequence = value_of("SequenceId");
-        const auto first = file.sequences().begin() + it->second->SequenceIndex;
-        if (sequence != NONE && std::none_of(first, first + it->second->SequenceNum, [&](const GUISequence& s) { return s.ID == sequence; })) {
-            report(source_of(instance, i), "SequenceId", sequence, "sequence of animation '" + it->second->Name + "'");
-        }
-    }
-
-    const auto played_by = [&](u32 id) {
-        const auto it = played.find(id);
-        return it == played.end() ? nullptr : it->second;
-    };
-
-    for (size_t i = 0; i < file.instances().size(); ++i) {
-        const auto& instance = file.instances()[i];
-        const auto source = source_of(instance, i);
-        const auto params = init_params_of(file, instance.InitParamIndex, instance.InitParamNum);
-        const auto message = std::ranges::find_if(params, [](const GUIInitParam& p) { return p.Name == "MsgInstID"; });
-
-        for (const auto& p : params) {
-            check_value(source, p.Name, p.Type, p.Value32);
-            if (p.Value32 == NONE) {
-                continue;
-            }
-
-            if (is_instance_reference(p) && !instances.contains(p.Value32)) {
-                report(source, p.Name, p.Value32, "instance");
-            }
-
-            // Objects of the animation that this or the message instance plays
-            const GUIAnimation* animation = nullptr;
-            if (p.Name == "ChildAnimCursorEffectID" || p.Name == "ChildItemGridId") {
-                animation = played_by(instance.ID);
-            } else if ((p.Name == "MsgNumObjID" || p.Name == "MsgMaxNumObjID") && message != params.end()) {
-                animation = played_by(message->Value32);
-            }
-
-            if (animation) {
-                const auto first = file.objects().begin() + animation->RootObjectIndex;
-                if (std::none_of(first, first + animation->ObjectNum, [&](const GUIObject& o) { return o.ID == p.Value32; })) {
-                    report(source, p.Name, p.Value32, "object of animation '" + animation->Name + "'");
-                }
-            }
-        }
-    }
+        const auto target = missing + (" " + std::to_string(reference.Id)) + of;
+        result.push_back({ target, reference.Place, reference.Place + name + ": " + reference.Param + " is " + std::to_string(reference.Id) +
+            ", there is no " + missing + " with that ID" + of });
+    });
 
     return result;
 }
 
-std::vector<std::string> new_dangling_references(const std::map<std::string, std::string>& before, const GUIFile& after) {
+std::vector<std::string> new_dangling_references(const std::vector<DanglingReference>& before, const GUIFile& after, const std::string& entry) {
+    std::set<std::string> known;
+    for (const auto& reference : before) {
+        known.insert(reference.Target);
+    }
+
     std::vector<std::string> result;
-    for (const auto& [key, text] : find_dangling_references(after)) {
-        if (!before.contains(key)) {
-            result.push_back(text);
+    for (const auto& reference : find_dangling_references(after)) {
+        const bool in_entry = !entry.empty() && (reference.Place == entry || reference.Place.starts_with(entry + "."));
+        if (in_entry || !known.contains(reference.Target)) {
+            result.push_back(reference.Message);
         }
     }
 
@@ -459,7 +372,7 @@ void add_warnings(json& result, const std::vector<std::string>& warnings) {
     }
 }
 
-u32 add_flow(GUIFile& file, const std::string& name, std::optional<u32> id, const std::string& end, bool runs) {
+u32 add_flow(GUIFile& file, const std::string& name, std::optional<u32> id, const std::string& end, std::optional<u32> end_param) {
     check_new_name(file.flows(), name, "flow");
 
     // What nearly all flows of the game with these names have
@@ -474,15 +387,20 @@ u32 add_flow(GUIFile& file, const std::string& name, std::optional<u32> id, cons
         condition = static_cast<EndConditionType>(it - EndConditionTypeNames.begin());
     }
 
+    if (!end_param && (condition == EndConditionType::FRAME_COUNT || condition == EndConditionType::ANIMATION_END)) {
+        throw std::runtime_error(end + " needs --end-param, " + (condition == EndConditionType::FRAME_COUNT
+            ? "the number of frames" : "the ID of the instance whose animation it waits for"));
+    }
+
     GUIFlowProcess process{};
     process.EndCondition = condition;
-    process.EndConditionParam = condition == EndConditionType::FLOW_ANIMATION_END ? NONE : 0;
+    process.EndConditionParam = end_param.value_or(condition == EndConditionType::FLOW_ANIMATION_END ? NONE : 0);
     process.FlowIndex = NONE;
 
     GUIFlow flow{};
     flow.ID = id ? pick_new_id(file.flows(), id, "flow") : 0; // 0: the next one of the header
     flow.Name = name;
-    return file.insert_process_flow(std::move(flow), process, runs);
+    return file.insert_process_flow(std::move(flow), process);
 }
 
 u32 add_animation(GUIFile& file, const std::string& name, std::optional<u32> id) {
