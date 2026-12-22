@@ -1,6 +1,8 @@
 #pragma once
 
 #include "GUIFile.h"
+#include "GUIPlayback.h"
+#include "GUIPreviewLibrary.h"
 #include "Sampler.h"
 
 #include <imgui.h>
@@ -9,9 +11,12 @@
 #include <wrl.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 
@@ -20,112 +25,240 @@
 	return reinterpret_cast<ImTextureID>(texture.get_view().Get());
 }
 
-// 2D affine transform in the engine's row-vector convention: p' = p * M.
-// X / Y are the images of the local X / Y axes (rows 0 and 1 of the engine's 4x4 matrix), T is the translation (row 3).
+// Affine transform in the engine's row-vector convention: p' = p * M.
+// X / Y / Z are the images of the local axes (rows 0 to 2 of the engine's 4x4 matrix), T is the translation (row 3).
+// 2D files stay in the plane z = 0, there y points down. In 3D files it points up.
 struct PreviewTransform {
-	ImVec2 X = { 1, 0 };
-	ImVec2 Y = { 0, 1 };
-	ImVec2 T = { 0, 0 };
+	vector3 X = { 1, 0, 0 };
+	vector3 Y = { 0, 1, 0 };
+	vector3 Z = { 0, 0, 1 };
+	vector3 T = { 0, 0, 0 };
 
-	[[nodiscard]] ImVec2 apply(ImVec2 p) const {
-		return { p.x * X.x + p.y * Y.x + T.x, p.x * X.y + p.y * Y.y + T.y };
+	[[nodiscard]] vector3 apply(const vector3& p) const {
+		return {
+			p.x * X.x + p.y * Y.x + p.z * Z.x + T.x,
+			p.x * X.y + p.y * Y.y + p.z * Z.y + T.y,
+			p.x * X.z + p.y * Y.z + p.z * Z.z + T.z
+		};
 	}
 };
 
-// State handed down from an object to its children
-struct PreviewContext {
-	PreviewTransform World = {};	// object -> view space (view origin = top left of the preview)
-	ImVec2 Origin = { 0, 0 };		// screen position of the view origin
-	ImVec4 Tint = { 1, 1, 1, 1 };	// accumulated ColorAdjust::ColorScale
-	int Depth = 0;					// nesting depth, guards against corrupt (looping) object trees
+// How a file is looked at
+enum class PreviewView {
+	Flat,		// 2D file: units are pixels, y points down
+	Camera3D,	// 3D file in world units: the camera of the quest counter
+	Pixels3D,	// 3D file whose units are pixels (they are placed by other files, with a small scale): straight from the front
 };
 
-// Sampler / blend state override for a run of preview draw calls. Instances are owned by the GUIPreviewRenderer and live as
+struct PreviewProjection {
+	PreviewView View = PreviewView::Flat;
+	ImVec2 Offset = { 0, 0 };	// screen position of the view's top left corner
+	float Scale = 1.0f;			// 3D only, the zoom of 2D files is part of the transform of the root
+	ImVec2 ViewSize = { 1920, 1080 };
+
+	[[nodiscard]] ImVec2 project(const vector3& p) const;
+};
+
+// State handed down from an object to its children, and from an instance to its animation and its children
+struct PreviewContext {
+	PreviewTransform World = {};		// object -> view space
+	ImVec4 Tint = { 1, 1, 1, 1 };		// accumulated ColorScale
+	ImVec4 Ambient = { 0, 0, 0, 0 };	// accumulated AmbientColor, added after the tint
+	float Saturation = 0.0f;			// -1 .. 1, 0 = unchanged, 1 = grey
+	int Depth = 0;						// nesting depth, guards against corrupt (looping) object trees
+	int Mask = -1;						// index of the mask it is only visible in, -1 = none
+	int MaskCount = 0;					// masks that are in use, the next one must not overwrite them
+	float Speed = 1.0f;					// of the instance
+	bool HasClip = false;				// everything outside of ClipMin / ClipMax is cut off by a mask
+	ImVec2 ClipMin = { 0, 0 };
+	ImVec2 ClipMax = { 0, 0 };
+};
+
+// Pipeline state override for a run of preview draw calls. Instances are owned by the GUIPreviewRenderer and live as
 // long as it does, so ImDrawList callbacks can safely point at them. apply() / restore() are executed from ImDrawList callbacks.
 struct PreviewRenderState {
 	ID3D11DeviceContext* Context = nullptr;
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> Sampler;	// override, null = keep current
 	Microsoft::WRL::ComPtr<ID3D11BlendState> Blend;		// override, null = keep current
+	Microsoft::WRL::ComPtr<ID3D11PixelShader> Shader;	// override, null = keep current. For ambient colour, saturation and masks
+	Microsoft::WRL::ComPtr<ID3D11Buffer> Constants;		// of the shader
+	const Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>* Mask = nullptr; // the mask only exists once it was drawn
 
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> SavedSampler;
 	Microsoft::WRL::ComPtr<ID3D11BlendState> SavedBlend;
 	FLOAT SavedBlendFactor[4] = {};
 	UINT SavedSampleMask = 0xFFFFFFFF;
+	Microsoft::WRL::ComPtr<ID3D11PixelShader> SavedShader;
+	Microsoft::WRL::ComPtr<ID3D11Buffer> SavedConstants;
 
-	void apply() {
-		if (Sampler) {
-			Context->PSGetSamplers(0, 1, SavedSampler.ReleaseAndGetAddressOf());
-			Context->PSSetSamplers(0, 1, Sampler.GetAddressOf());
-		}
-
-		if (Blend) {
-			const FLOAT factor[4] = { 1, 1, 1, 1 };
-			Context->OMGetBlendState(SavedBlend.ReleaseAndGetAddressOf(), SavedBlendFactor, &SavedSampleMask);
-			Context->OMSetBlendState(Blend.Get(), factor, 0xFFFFFFFF);
-		}
-	}
-
-	void restore() {
-		if (Sampler) {
-			Context->PSSetSamplers(0, 1, SavedSampler.GetAddressOf());
-			SavedSampler.Reset();
-		}
-
-		if (Blend) {
-			Context->OMSetBlendState(SavedBlend.Get(), SavedBlendFactor, SavedSampleMask);
-			SavedBlend.Reset();
-		}
-	}
+	void apply();
+	void restore();
 };
 
-// What the last draw_animation() call did. Lets callers (the CLI) tell what is missing from the picture.
+// Render target for the shape of a mask object (Mask = ALPHA). Its children are only drawn where it is opaque.
+struct PreviewMask {
+	ID3D11Device* Device = nullptr;
+	ID3D11DeviceContext* Context = nullptr;
+
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> Texture;
+	Microsoft::WRL::ComPtr<ID3D11RenderTargetView> Target;
+	Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> View;
+
+	Microsoft::WRL::ComPtr<ID3D11RenderTargetView> SavedTarget;
+	Microsoft::WRL::ComPtr<ID3D11DepthStencilView> SavedDepth;
+
+	void begin(const PreviewMask* add_to); // starts with a copy of another mask, null = empty
+	void end();
+};
+
+// What the last draw call did. Lets callers (the CLI) tell what is missing from the picture.
 struct PreviewStats {
+	struct Bounds {
+		bool Valid = false;
+		ImVec2 Min = { 0, 0 };
+		ImVec2 Max = { 0, 0 };
+
+		void extend(ImVec2 p) {
+			Min = Valid ? ImVec2{ std::min(Min.x, p.x), std::min(Min.y, p.y) } : p;
+			Max = Valid ? ImVec2{ std::max(Max.x, p.x), std::max(Max.y, p.y) } : p;
+			Valid = true;
+		}
+	};
+
+	// An instance that was drawn, window mode only
+	struct Instance {
+		u32 Index = 0;
+		const GUIFile* File = nullptr;				// of the animation, null if it has none
+		const GUIAnimation* Animation = nullptr;
+		std::optional<u32> SequenceId;
+		float Frame = 0.0f;							// since the sequence started
+		u32 Copies = 1;								// > 1 for the buttons of a cGUIInstButtonList
+		Bounds Area;								// of its own animation, without child instances
+	};
+
 	u32 ObjectsVisited = 0;
 	u32 Quads = 0;
-	std::map<ObjectType, u32> UnsupportedObjects;	// visible objects of a type the preview doesn't draw (yet), e.g. text
-	std::set<u32> MissingTextureIds;				// GUITexture IDs used by drawn objects whose texture isn't loaded
+	std::map<ObjectType, u32> UnsupportedObjects;	// visible objects of a type the preview doesn't draw (yet)
+	std::map<std::string, u32> Approximations;		// things that are drawn, but not exactly like the game does
+	std::set<std::pair<const GUIFile*, u32>> MissingTextures; // GUITexture IDs used by drawn objects whose texture isn't loaded
+	std::set<std::string> MissingFiles;				// other .gui files that could not be loaded
+	std::vector<Instance> Instances;
 
 	// Bounding box of everything that was drawn, in the coordinates of the draw list (screen space)
-	bool HasBounds = false;
-	ImVec2 BoundsMin = { 0, 0 };
-	ImVec2 BoundsMax = { 0, 0 };
-
-	void extend_bounds(ImVec2 p) {
-		BoundsMin = HasBounds ? ImVec2{ std::min(BoundsMin.x, p.x), std::min(BoundsMin.y, p.y) } : p;
-		BoundsMax = HasBounds ? ImVec2{ std::max(BoundsMax.x, p.x), std::max(BoundsMax.y, p.y) } : p;
-		HasBounds = true;
-	}
+	Bounds Area;
 };
 
-// Draws the MHW preview of an animation into an ImDrawList. It is independent of the editor UI, so both the editor window
-// and the command line tool use it (the rules are documented in docs/mhw-gui-preview-notes.md). MHGU files are not supported.
+struct PreviewWindowOptions {
+	std::vector<u32> Flows;				// indices of the flows to play one after the other, empty = the main flow with its intro
+	std::optional<float> Frame;			// frame of the last flow, nothing = when every animation that ends has ended
+	std::map<u32, u32> Sequences;		// instance index -> ID of the sequence to play instead of its own one
+	std::map<u32, float> FixFrames;		// instance index -> frame of the objects with FixFrame, instead of the default
+	std::optional<u32> OnlyInstance;	// draw nothing but this instance and its children
+};
+
+// Draws the MHW preview of an animation or a whole window into an ImDrawList. It is independent of the editor UI, so both the
+// editor window and the command line tool use it (the rules are documented in docs/mhw-gui-preview-notes.md).
+// MHGU files are not supported.
 class GUIPreviewRenderer {
 public:
 	GUIPreviewRenderer(GUIFile& file, ID3D11Device* device, ID3D11DeviceContext* context);
+
+	// Animations of other files are only drawn with a library. It has to outlive the renderer.
+	void set_library(PreviewLibrary* library) { m_library = library; }
 
 	// The animation an instance plays (ResourceId == -1 and AnimationId set), null if it points somewhere else
 	[[nodiscard]] static const GUIAnimation* find_instance_animation(GUIFile& file, const GUIInstance& instance);
 
 	// `origin` is the screen position of the view origin, `offset` moves the animation inside the view (in view pixels,
-	// i.e. after `scale`), `scale` zooms the whole animation around the view origin
+	// i.e. after `scale`), `scale` zooms the whole animation around the view origin.
+	// Draws the rest state (only the init params) of the animation
 	void draw_animation(ImDrawList* draw_list, const GUIAnimation& animation, ImVec2 origin, ImVec2 offset = { 0, 0 }, float scale = 1.0f);
+
+	// The same while the animation plays a sequence (position in the animation), nothing for `frame` = when it has ended
+	void draw_animation(ImDrawList* draw_list, const GUIAnimation& animation, u32 sequence, std::optional<float> frame,
+		ImVec2 origin, ImVec2 offset = { 0, 0 }, float scale = 1.0f);
+
+	// Draws all instances where the window has them, in the state the flows leave them in
+	void draw_window(ImDrawList* draw_list, const PreviewWindowOptions& options, ImVec2 origin, ImVec2 offset = { 0, 0 }, float scale = 1.0f);
 
 	[[nodiscard]] const PreviewStats& get_stats() const { return m_stats; }
 
-private:
-	void draw_object_chain(s32 first_object_index, const PreviewContext& parent_ctx, std::vector<u32>& anim_stack);
-	void draw_object(const GUIObject& obj, const PreviewContext& parent_ctx, std::vector<u32>& anim_stack);
+	// The flows / the frame that the last call has drawn
+	[[nodiscard]] const std::vector<FlowPhase>& get_flows() const { return m_flows; }
+	[[nodiscard]] float get_frame() const { return m_frame; }
+	[[nodiscard]] PreviewView get_view() const { return m_projection.View; }
 
-	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend);
+private:
+	// The animation an object belongs to
+	struct Scope {
+		GUIFile* File;
+		const AnimationPlayback* Playback;
+	};
+
+	using AnimationStack = std::vector<std::pair<const GUIFile*, u32>>;
+
+	struct AnimationRef {
+		GUIFile* File = nullptr;
+		const GUIAnimation* Animation = nullptr;
+	};
+
+	void draw_object_chain(const Scope& scope, s32 first_object_index, const PreviewContext& parent_ctx, AnimationStack& anim_stack);
+	void draw_object(const Scope& scope, const GUIObject& obj, const PropertyList& props, const PreviewContext& parent_ctx, AnimationStack& anim_stack);
+
+	void draw_instance_chain(s32 first_instance_index, const PreviewContext& parent_ctx, bool visible);
+	void draw_instance(u32 index, const PropertyList& props, const PreviewContext& parent_ctx, bool visible, bool copy);
+	void draw_button_list(u32 index, const PropertyList& props, const PreviewContext& ctx, bool visible);
+
+	// Resolves ResourceId + AnimationId. The file is null if it isn't available without a library, the animation is null if there is
+	// no such animation or its file couldn't be loaded.
+	[[nodiscard]] AnimationRef find_animation(GUIFile& file, u32 resource_id, u32 animation_id);
+
+	void begin_drawing(ImDrawList* draw_list, ImVec2 origin, ImVec2 offset, float scale);
+
+	// Runs `draw` without drawing anything, to find the frame where everything that ends has ended. Chooses the view of 3D files as well.
+	template<class F> [[nodiscard]] float measure(F&& draw);
+	void measure_sequence(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const AnimationPlayback& playback, float speed);
+
+	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx);
+	[[nodiscard]] PreviewMask& get_mask(int index);
+	void begin_mask(const PreviewContext& ctx, bool add);
+	void end_mask(const PreviewContext& ctx);
+	static void enter_mask(PreviewContext& ctx, const PreviewStats::Bounds& bounds, bool add);
+	void extend_bounds(const PreviewContext& ctx, ImVec2 p);
 
 private:
+	struct RenderStateKey {
+		SamplerMode Sampler;
+		u32 Blend; // 0 = ImGui's default
+		std::array<float, 4> Color; // ambient colour, saturation
+		int Mask;
+
+		auto operator<=>(const RenderStateKey&) const = default;
+	};
+
 	GUIFile& m_file;
 	ID3D11Device* m_device;
 	ID3D11DeviceContext* m_context;
+	PreviewLibrary* m_library = nullptr;
 
 	ImDrawList* m_draw_list = nullptr;
 	PreviewStats m_stats;
+	PreviewStats::Bounds* m_instance_bounds = nullptr; // of the instance that is drawn right now
+	PreviewProjection m_projection;
+	PreviewTransform m_root_transform; // offset and zoom of 2D files
 
+	std::vector<InstancePlayback> m_instances; // parallel to the instances of the file
+	std::vector<FlowPhase> m_flows;
+	std::optional<u32> m_only_instance;
+	std::map<u32, float> m_fix_frames;
+	float m_frame = 0.0f;
+
+	bool m_measuring = false;
+	float m_measured_end = 0.0f;	// last frame where something that ends still moves
+	float m_measured_size = 0.0f;	// largest distance from the origin, for 3D files
+
+	Microsoft::WRL::ComPtr<ID3D11PixelShader> m_shader;
 	std::map<SamplerMode, std::unique_ptr<Sampler>> m_samplers;
-	std::map<u32, std::unique_ptr<PreviewRenderState>> m_render_states;
+	std::map<RenderStateKey, std::unique_ptr<PreviewRenderState>> m_render_states;
+	std::vector<std::unique_ptr<PreviewMask>> m_masks; // by nesting level
 };
