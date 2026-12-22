@@ -104,6 +104,8 @@
     <ClCompile Include="..\mhw-gui-editor\GUIExtendData.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIFile.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIFileEdit.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIParamTemplates.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIParamTemplatesData.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIFlow.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIFlowProcess.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIFontFilter.cpp" />

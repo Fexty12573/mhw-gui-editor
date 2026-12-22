@@ -1065,10 +1065,14 @@ void GUIFile::erase_instance_tree(u32 instance_index) {
     update_indices();
     update_flow_frame_counts();
     update_root_instances();
+
+    if (m_start_instance_index == NONE && !m_root_instances.empty()) {
+        m_start_instance_index = static_cast<u32>(m_root_instances.front()); // it was the last of the instances without a parent
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Flows
+// Flows, header
 // ---------------------------------------------------------------------------------------------------------------------
 
 void GUIFile::update_flow_frame_counts() {
@@ -1086,4 +1090,153 @@ void GUIFile::update_flow_frame_counts() {
 
         process.TotalFrameCount = last;
     }
+}
+
+u32 GUIFile::insert_process_flow(GUIFlow flow, GUIFlowProcess process, bool runs) {
+    std::set<u32> used_ids;
+    for (const auto& f : m_flows) {
+        used_ids.insert(f.ID);
+    }
+
+    if (flow.ID == 0 || flow.ID == NONE || used_ids.contains(flow.ID)) {
+        flow.ID = std::max(m_flow_id, used_ids.empty() ? 1 : *used_ids.rbegin() + 1);
+    }
+
+    // One more key in every execution param, they are in the order of the flow IDs
+    for (u32 i = 0; i < m_instances.size(); ++i) {
+        const auto execution = find_execution_param(m_instances[i]);
+        if (!execution) {
+            throw std::runtime_error("Instance " + std::to_string(i) + " has no execution param (corrupt file?)");
+        }
+
+        const auto param_index = static_cast<u32>(execution - m_params.data());
+        auto [param, keys] = extract_param(param_index);
+        auto values = std::get<std::vector<u8>>(param.Values);
+
+        const auto position = std::ranges::find_if(keys, [&](const GUIKey& k) { return k.Data.Bitfield.Frame > flow.ID; }) - keys.begin();
+        GUIKey key{};
+        key.Data.Bitfield.Frame = flow.ID;
+        keys.insert(keys.begin() + position, key);
+        values.insert(values.begin() + position, runs ? 1 : 0);
+        set_keys(param_index, std::move(keys), std::move(values));
+    }
+
+    process.ParamNum = 0;
+    process.ParamIndex = get_params_end();
+    process.TotalFrameCount = 0;
+
+    m_flow_id = std::max(m_flow_id, flow.ID + 1);
+    flow.Type = FlowType::PROCESS;
+    flow.FlowProcessIndex = static_cast<u32>(m_flow_processes.size());
+    m_flow_processes.push_back(process);
+    m_flows.push_back(std::move(flow));
+    return static_cast<u32>(m_flows.size() - 1);
+}
+
+void GUIFile::erase_process_flow(u32 flow_index) {
+    check_index(flow_index, m_flows.size(), "flow");
+
+    const auto flow = m_flows[flow_index];
+    if (flow.Type != FlowType::PROCESS) {
+        throw std::runtime_error("Flow " + std::to_string(flow_index) + " '" + flow.Name + "' is a " + enum_to_string(flow.Type) +
+            " flow, every file has one of those. Only PROCESS flows can be removed");
+    }
+
+    check_index(flow.FlowProcessIndex, m_flow_processes.size(), "flow process");
+    if (m_flow_processes.size() == 1 && !m_instances.empty()) {
+        throw std::runtime_error("Flow " + std::to_string(flow_index) + " '" + flow.Name + "' is the last PROCESS flow, a file with instances needs one");
+    }
+
+    for (const auto& instance : m_instances) {
+        const auto execution = find_execution_param(instance);
+        if (!execution) {
+            continue;
+        }
+
+        const auto param_index = static_cast<u32>(execution - m_params.data());
+        auto [param, keys] = extract_param(param_index);
+        auto values = std::get<std::vector<u8>>(param.Values);
+        for (auto k = keys.size(); k-- > 0;) {
+            if (keys[k].Data.Bitfield.Frame == flow.ID) {
+                keys.erase(keys.begin() + static_cast<ptrdiff_t>(k));
+                values.erase(values.begin() + static_cast<ptrdiff_t>(k));
+            }
+        }
+
+        set_keys(param_index, std::move(keys), std::move(values));
+    }
+
+    auto& process = m_flow_processes[flow.FlowProcessIndex];
+    splice_params(process, 0, process.ParamNum, {});
+    m_flow_processes.erase(m_flow_processes.begin() + flow.FlowProcessIndex);
+    m_flows.erase(m_flows.begin() + flow_index);
+
+    // FlowProcessIndex of the START flow and FlowIndex of a flow process are the index of another flow or -1
+    const Shift flow_shift(flow_index, 1, 0);
+    const Shift process_shift(flow.FlowProcessIndex, 1, 0);
+    const auto shift_flow_reference = [&](u32& ref) {
+        if (ref == flow_index) {
+            ref = NONE;
+        }
+
+        flow_shift(ref);
+    };
+
+    for (auto& f : m_flows) {
+        if (f.Type == FlowType::PROCESS) {
+            process_shift(f.FlowProcessIndex);
+        } else if (f.Type == FlowType::START) {
+            shift_flow_reference(f.FlowProcessIndex);
+        }
+    }
+
+    for (auto& p : m_flow_processes) {
+        shift_flow_reference(p.FlowIndex);
+    }
+
+    if (is_mhgu()) {
+        flow_shift(m_header_mhgu.startFlowIndex);
+    } else {
+        flow_shift(m_header.startFlowIndex);
+    }
+}
+
+std::unique_ptr<GUIFile> GUIFile::create(u32 width, u32 height, bool is_3d) {
+    auto file = std::make_unique<GUIFile>();
+
+    // The values of the smallest files of the game
+    file->m_magic = { 'G', 'U', 'I', '\0' };
+    file->m_version = static_cast<u32>(Version::MHW);
+    file->m_attr = is_3d ? ATTR_3D : 0;
+    file->m_instance_id = 2;
+    file->m_flow_id = 3;
+    file->m_variable_id = 1;
+    file->m_start_instance_index = NONE;
+    file->m_header.guiVersion = file->m_version;
+    file->m_header.optionBitFlag = 2; // baseZ
+    file->set_view_size(width, height);
+
+    file->m_flows.push_back({ .ID = 1, .Type = FlowType::START, .Attr = 0, .Name = "Start", .FlowProcessIndex = NONE });
+    file->m_flows.push_back({ .ID = 2, .Type = FlowType::END_0, .Attr = 0, .Name = "End", .FlowProcessIndex = 0 });
+    return file;
+}
+
+void GUIFile::set_view_size(u32 width, u32 height) {
+    if (is_mhgu()) {
+        m_header_mhgu.viewSize_Width = width;
+        m_header_mhgu.viewSize_Height = height;
+    } else {
+        m_header.viewSize_Width = width;
+        m_header.viewSize_Height = height;
+    }
+}
+
+void GUIFile::set_start_instance(u32 instance_index) {
+    check_index(instance_index, m_instances.size(), "instance");
+    if (const auto parent = find_parent_instance(instance_index); parent != -1) {
+        throw std::runtime_error("Instance " + std::to_string(instance_index) + " is a child of instance " + std::to_string(parent) +
+            ", the start instance has to be one without a parent");
+    }
+
+    m_start_instance_index = instance_index;
 }
