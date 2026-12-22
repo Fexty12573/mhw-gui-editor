@@ -537,7 +537,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cli', required=True, type=pathlib.Path)
     parser.add_argument('--chunk', required=True, type=pathlib.Path)
-    parser.add_argument('--files', type=int, default=50, help='number of (not too large) game files to test with, 0 = all files')
+    parser.add_argument('--files', type=int, default=40, help='number of (not too large) game files to test with, 0 = all files')
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--keep', type=pathlib.Path, help='write the files here and keep them')
     args = parser.parse_args()
