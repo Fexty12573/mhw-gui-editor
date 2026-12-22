@@ -43,6 +43,10 @@ void GUIKey::write(BinaryWriter& writer, StringBuffer& buffer, KeyValueBuffers& 
 	writer.write(Data.Full);
 
     if (CurveOffset != 0) {
+        if (kv_buffers.ExtendData.empty()) {
+            kv_buffers.ExtendData.resize(16); // an offset of 0 means "no curve"
+        }
+
         writer.write(kv_buffers.ExtendData.size());
         kv_buffers.ExtendData.insert(kv_buffers.ExtendData.end(),
             reinterpret_cast<const u8*>(&Curve),
@@ -59,6 +63,10 @@ void GUIKey::write_mhgu(BinaryWriter& writer, StringBuffer& buffer, KeyValueBuff
     writer.write(Data.Full);
 
     if (CurveOffset != 0) {
+        if (kv_buffers.ExtendData.empty()) {
+            kv_buffers.ExtendData.resize(16); // an offset of 0 means "no curve"
+        }
+
         writer.write((u32)kv_buffers.ExtendData.size());
         kv_buffers.ExtendData.insert(kv_buffers.ExtendData.end(),
             reinterpret_cast<const u8*>(&Curve),

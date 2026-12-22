@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Commands.h"
 #include "Json.h"
+#include "Values.h"
 #include "Offscreen.h"
 
 #include "BinaryReader.h"
@@ -23,18 +24,6 @@ namespace {
 // ---------------------------------------------------------------------------------------------------------------------
 // set
 // ---------------------------------------------------------------------------------------------------------------------
-
-// Identical values share one key value entry unless --no-dedupe is given. The result is closer to the size of the original files
-// than with one entry per reference (what the editor's AllowMultipleReferences = false does).
-Settings get_save_settings(const argparse::ArgumentParser& command) {
-    auto settings = get_settings(command);
-    const bool dedupe = !command.get<bool>("--no-dedupe");
-
-    settings.AllowMultipleKV8References = dedupe;
-    settings.AllowMultipleKV32References = dedupe;
-    settings.AllowMultipleKV128References = dedupe;
-    return settings;
-}
 
 
 // "object:12.PosX=100", "texture:3.Path=ui/road/coin"
@@ -91,116 +80,6 @@ std::span<GUIInitParam> params_of(GUIFile& file, const std::vector<T>& table, co
     }
 
     return file.get_init_params(thing);
-}
-
-bool parse_bool(const std::string& text, const Assignment& a) {
-    if (text == "true" || text == "1") return true;
-    if (text == "false" || text == "0") return false;
-    throw std::runtime_error(a.Text + ": '" + text + "' is not a boolean (true / false)");
-}
-
-s64 parse_integer(const std::string& text, const GUIInitParam& param, const Assignment& a) {
-    // Enum params take the name of the value as well
-    if (param.Type == ParamType::INIT_INT || param.Type == ParamType::INIT_INT32) {
-        auto candidate = param;
-        for (u32 value = 0; value < 64; ++value) {
-            candidate.Value32 = value;
-            const auto name = init_param_enum_name(candidate);
-            if (name && text == name) {
-                return value;
-            }
-        }
-    }
-
-    try {
-        size_t used = 0;
-        const auto value = std::stoll(text, &used, 0);
-        if (used == text.size() && value >= INT32_MIN && value <= UINT32_MAX) {
-            return value;
-        }
-    } catch (const std::exception&) {
-    }
-
-    throw std::runtime_error(a.Text + ": '" + text + "' is not a 32 bit integer" +
-        (init_param_enum_name(param) ? " or a value name of " + param.Name : std::string{}));
-}
-
-float parse_float(const std::string& text, const Assignment& a) {
-    try {
-        size_t used = 0;
-        const auto value = std::stof(text, &used);
-        if (used == text.size()) {
-            return value;
-        }
-    } catch (const std::exception&) {
-    }
-
-    throw std::runtime_error(a.Text + ": '" + text + "' is not a number");
-}
-
-// "1,2.5,3" -> {1, 2.5, 3}
-std::vector<float> parse_floats(const std::string& text, const Assignment& a) {
-    std::vector<float> numbers;
-    size_t start = 0;
-    while (start <= text.size()) {
-        const auto comma = text.find(',', start);
-        numbers.push_back(parse_float(text.substr(start, comma == std::string::npos ? comma : comma - start), a));
-        if (comma == std::string::npos) {
-            break;
-        }
-
-        start = comma + 1;
-    }
-
-    return numbers;
-}
-
-// Sets the value of an init param. Vectors are 4 comma separated numbers, colors are 0-255 like in dump.
-void assign_value(GUIInitParam& param, const Assignment& a) {
-    const auto& text = a.Value;
-
-    switch (param.Type) {
-    case ParamType::BOOL: {
-        const bool value = parse_bool(text, a);
-        param.ValueVector = {};
-        param.Value8 = value ? 1 : 0;
-        break;
-    }
-    case ParamType::INIT_BOOL: {
-        const bool value = parse_bool(text, a);
-        param.ValueVector = {};
-        param.Value32 = value ? 1 : 0;
-        break;
-    }
-    case ParamType::FLOAT:
-    case ParamType::ANIMEVENT:
-        param.ValueVector = {};
-        param.ValueFloat = parse_float(text, a);
-        break;
-    case ParamType::VECTOR: {
-        const auto numbers = parse_floats(text, a);
-        if (numbers.size() != 4) {
-            throw std::runtime_error(a.Text + ": a vector needs 4 comma separated numbers, e.g. 255,255,255,255");
-        }
-
-        param.ValueVector = { numbers[0], numbers[1], numbers[2], numbers[3] };
-        if (param.IsColorParam) {
-            param.ValueVector /= 255.0f; // the editor keeps colors as 0..1 and multiplies when saving
-        }
-
-        break;
-    }
-    case ParamType::STRING:
-        param.ValueString = text;
-        break;
-    case ParamType::UNKNOWN:
-        throw std::runtime_error(a.Text + ": the type of this param is unknown, it can't be modified");
-    default:
-        // INT, INIT_INT, INIT_INT32 and the references (TEXTURE, SEQUENCE, ...)
-        param.ValueVector = {};
-        param.Value32 = static_cast<u32>(parse_integer(text, param, a));
-        break;
-    }
 }
 
 // The fields of a texture table entry (GUITexture) that set can change, with the type the changes report
@@ -283,14 +162,14 @@ void assign_texture_field(GUITexture& tex, const Assignment& a) {
     } else if (field == "Height") {
         tex.Height = parse_u16(text, a);
     } else if (field == "InvSize") {
-        const auto numbers = parse_floats(text, a);
+        const auto numbers = parse_floats(text, a.Text);
         if (numbers.size() != 2) {
             throw std::runtime_error(a.Text + ": InvSize needs 2 comma separated numbers (1/Width, 1/Height), e.g. 0.015625,0.015625");
         }
 
         tex.InvSize = { numbers[0], numbers[1] };
     } else {
-        const auto numbers = parse_floats(text, a);
+        const auto numbers = parse_floats(text, a.Text);
         if (numbers.size() != 4) {
             throw std::runtime_error(a.Text + ": Clamp needs 4 comma separated numbers, e.g. 0,0,1,1");
         }
@@ -382,11 +261,7 @@ int run_set(const argparse::ArgumentParser& command) {
     const auto input = std::filesystem::path(command.get<std::string>("file"));
     const auto settings = get_save_settings(command);
 
-    const bool dry_run = command.get<bool>("--dry-run");
-    const bool in_place = command.get<bool>("--in-place");
-    if (!dry_run && !in_place && !command.is_used("--output")) {
-        throw std::runtime_error("Say where to write the result: --output <file>, --in-place or --dry-run");
-    }
+    check_save_arguments(command);
 
     const auto file = load_gui_file(input);
 
@@ -435,7 +310,7 @@ int run_set(const argparse::ArgumentParser& command) {
         }
 
         const auto old_value = init_param_value_to_json(*it);
-        assign_value(*it, a);
+        assign_init_param(*it, a.Value, a.Text);
 
         changes.push_back({
             { "target", a.Kind + ":" + std::to_string(a.Index) },
@@ -454,19 +329,7 @@ int run_set(const argparse::ArgumentParser& command) {
 
     json result = { { "changes", std::move(changes) } };
 
-    if (!dry_run) {
-        const auto output = in_place ? input : std::filesystem::path(command.get<std::string>("--output"));
-        if (const auto parent = output.parent_path(); !parent.empty()) {
-            std::filesystem::create_directories(parent);
-        }
-
-        {
-            BinaryWriter writer(output);
-            file->save_to(writer, settings);
-        }
-
-        result["output"] = std::filesystem::absolute(output).generic_string();
-    }
+    save_result(*file, command, input, result);
 
     print_json(result, command.get<bool>("--compact"));
     return 0;
@@ -591,10 +454,7 @@ Command make_set_command() {
         "Height sets InvSize to 1/Width, 1/Height unless InvSize is assigned too.");
     parser->add_argument("file").help("The .gui file");
     parser->add_argument("assignments").help("What to change").nargs(argparse::nargs_pattern::at_least_one);
-    parser->add_argument("-o", "--output").metavar("GUI").help("Where to save the modified file");
-    parser->add_argument("--in-place").help("Overwrite the input file").flag();
-    parser->add_argument("--dry-run").help("Only print what would change").flag();
-    parser->add_argument("--no-dedupe").help("Write one key value entry per reference instead of sharing identical values").flag();
+    add_save_arguments(*parser);
     parser->add_argument("--fit-textures")
         .help("For every texture whose Path is assigned: load the file (--native / --chunk / Config.toml) and set Left/Top to 0, "
             "Width/Height and InvSize from it, like the editor's Populate dimensions. Fields assigned explicitly win. "

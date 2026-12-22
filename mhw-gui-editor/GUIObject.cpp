@@ -77,7 +77,7 @@ void GUIObject::write_mhgu(BinaryWriter& writer, StringBuffer& buffer, KeyValueB
 
     if (ExtendDataOffset != -1) {
         writer.write((u32)kv_buffers.ExtendData.size());
-        ExtendData.write(kv_buffers, Type);
+        ExtendData.write_mhgu(kv_buffers, Type);
     } else {
         writer.write<s32>(-1);
     }

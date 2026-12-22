@@ -65,7 +65,6 @@ void GUIInstance::write_mhgu(BinaryWriter& writer, StringBuffer& buffer, KeyValu
     writer.write(NextIndex);
     writer.write(ChildIndex);
     writer.write(InitParamNum);
-    writer.write<u32>(0);
     writer.write((u32)buffer.append_no_duplicate(Name));
     writer.write(Type);
     writer.write(InitParamIndex);

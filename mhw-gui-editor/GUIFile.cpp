@@ -255,6 +255,12 @@ void GUIFile::load_from(BinaryReader& stream) {
         return;
     }
 
+    update_root_instances();
+}
+
+void GUIFile::update_root_instances() {
+    m_root_instances.clear();
+
     // Determine instance root(s)
     for (const auto [i, inst] : std::views::enumerate(m_instances)) {
         const bool is_child_instance = std::ranges::any_of(m_instances, [i, &inst](const GUIInstance& other) {
@@ -923,6 +929,17 @@ void GUIFile::insert_param(GUIParam param, s32 index, bool update_indices) {
             if (objseq.ParamIndex >= index) {
                 ++objseq.ParamIndex;
             }
+        }
+
+        for (auto& process : m_flow_processes) {
+            if (process.ParamIndex >= static_cast<u32>(index)) {
+                ++process.ParamIndex;
+            }
+        }
+
+        // The execution params of the instances are found by their position
+        if (get_execution_param_start() >= static_cast<u32>(index)) {
+            set_execution_param_start(get_execution_param_start() + 1);
         }
     }
 }

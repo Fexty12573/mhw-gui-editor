@@ -21,6 +21,7 @@
 #include "GUIResource.h"
 #include "GUIGeneralResource.h"
 #include "GUIVertex.h"
+#include "GUIFileData.h"
 
 #include <array>
 #include <vector>
@@ -76,6 +77,61 @@ public:
 
     void erase_keys(u32 index, u32 count = 1, bool update_indices = true);
 
+	// -----------------------------------------------------------------------------------------------------------------
+	// Structural edits (GUIFileEdit.cpp). They keep every index between the tables valid, unlike the insert_* functions above
+	// that only shift the most common ones. References by ID (textures, resources, animations, ...) are the caller's business.
+	// They throw std::runtime_error for arguments that don't fit the file.
+	// References / pointers into the tables are invalid afterwards.
+	// -----------------------------------------------------------------------------------------------------------------
+
+	// Replaces `erase` init params of an object / instance / object sequence, starting with its `first`th one, by `items`
+	void splice_init_params(GUIObject& owner, u32 first, u32 erase, std::vector<GUIInitParam> items);
+	void splice_init_params(GUIInstance& owner, u32 first, u32 erase, std::vector<GUIInitParam> items);
+	void splice_init_params(GUIObjectSequence& owner, u32 first, u32 erase, std::vector<GUIInitParam> items);
+
+	// The same for the animated params (with their keys) of an object sequence / flow process
+	void splice_params(GUIObjectSequence& owner, u32 first, u32 erase, std::vector<GUIParamData> items);
+	void splice_params(GUIFlowProcess& owner, u32 first, u32 erase, std::vector<GUIParamData> items);
+
+	// Replaces all keys and values of a param, there has to be one value per key (at most 255)
+	void set_keys(u32 param_index, std::vector<GUIKey> keys, GUIParam::ParamVariant values);
+
+	[[nodiscard]] GUIParamData extract_param(u32 param_index) const;
+	[[nodiscard]] GUIObjectData extract_object(u32 object_index, bool children = true) const;
+	[[nodiscard]] GUIAnimationData extract_animation(u32 animation_index) const;
+	[[nodiscard]] GUIInstanceData extract_instance(u32 instance_index, bool children = true) const;
+
+	// Adds an object (with its children) below `parent`, in front of its child `before` (-1 = as the last child).
+	// The data needs one object sequence per sequence of the parent's animation.
+	GUIInsertResult insert_object_tree(u32 parent, s32 before, const GUIObjectData& data);
+	GUIInsertResult insert_animation_tree(const GUIAnimationData& data);
+	// parent -1 = next to the root instance. Flows of the data that don't exist in this file are skipped, for flows that the
+	// data doesn't know the execution param is true.
+	GUIInsertResult insert_instance_tree(s32 parent, s32 before, const GUIInstanceData& data);
+
+	// These remove everything below as well. The root object of an animation can only be removed with the animation.
+	void erase_object_tree(u32 object_index);
+	void erase_animation_tree(u32 animation_index);
+	void erase_instance_tree(u32 instance_index);
+
+	// Position of the animation an object belongs to, -1 if there is none
+	[[nodiscard]] s32 find_object_animation(u32 object_index) const;
+	[[nodiscard]] s32 find_parent_object(u32 object_index) const;
+	[[nodiscard]] s32 find_parent_instance(u32 instance_index) const;
+
+	// The execution param of an instance: a nameless BOOL param with one key per PROCESS flow (Frame = flow ID, ascending) that
+	// tells whether the instance runs in that flow. Null if there is none (corrupt file).
+	[[nodiscard]] const GUIParam* find_execution_param(const GUIInstance& instance) const;
+	[[nodiscard]] u32 get_execution_param_start() const {
+		return is_mhgu() ? m_header_mhgu.instExeParamOffset : static_cast<u32>(m_header.instanceParamEntryStartIndex);
+	}
+
+	// Recounts ObjectNum / DrawableObjectNum / AnimateParamNum
+	void update_animation_counts(u32 animation_index);
+
+	// Objects the engine counts as drawable: everything but Root, Null and HitRect
+	[[nodiscard]] static bool is_drawable(ObjectType type);
+
 	// Sets the `Index` member of every animation / object / sequence / ... to its position in the file
 	void update_indices();
 
@@ -85,23 +141,36 @@ public:
 	[[nodiscard]] u32 get_start_instance_index() const { return m_start_instance_index; }
 
 	[[nodiscard]] const std::vector<GUIAnimation>& animations() const { return m_animations; }
+	[[nodiscard]] std::vector<GUIAnimation>& animations() { return m_animations; }
 	[[nodiscard]] const std::vector<GUISequence>& sequences() const { return m_sequences; }
+	[[nodiscard]] std::vector<GUISequence>& sequences() { return m_sequences; }
 	[[nodiscard]] const std::vector<GUIObject>& objects() const { return m_objects; }
+	[[nodiscard]] std::vector<GUIObject>& objects() { return m_objects; }
 	[[nodiscard]] const std::vector<GUIObjectSequence>& object_sequences() const { return m_obj_sequences; }
+	[[nodiscard]] std::vector<GUIObjectSequence>& object_sequences() { return m_obj_sequences; }
 	[[nodiscard]] const std::vector<GUIInitParam>& init_params() const { return m_init_params; }
 	[[nodiscard]] std::vector<GUIInitParam>& init_params() { return m_init_params; }
 	[[nodiscard]] const std::vector<GUIParam>& params() const { return m_params; }
+	[[nodiscard]] std::vector<GUIParam>& params() { return m_params; }
 	[[nodiscard]] const std::vector<GUIKey>& keys() const { return m_keys; }
+	[[nodiscard]] std::vector<GUIKey>& keys() { return m_keys; }
 	[[nodiscard]] const std::vector<GUIInstance>& instances() const { return m_instances; }
+	[[nodiscard]] std::vector<GUIInstance>& instances() { return m_instances; }
 	[[nodiscard]] const std::vector<GUIFlow>& flows() const { return m_flows; }
+	[[nodiscard]] std::vector<GUIFlow>& flows() { return m_flows; }
 	[[nodiscard]] const std::vector<GUIFlowProcess>& flow_processes() const { return m_flow_processes; }
+	[[nodiscard]] std::vector<GUIFlowProcess>& flow_processes() { return m_flow_processes; }
 	[[nodiscard]] const std::vector<GUITexture>& textures() const { return m_textures; }
 	[[nodiscard]] std::vector<GUITexture>& textures() { return m_textures; }
 	[[nodiscard]] const std::vector<std::shared_ptr<GUIFontFilter>>& font_filters() const { return m_font_filters; }
+	[[nodiscard]] std::vector<std::shared_ptr<GUIFontFilter>>& font_filters() { return m_font_filters; }
 	[[nodiscard]] const std::vector<GUIMessage>& messages() const { return m_messages; }
 	[[nodiscard]] const std::vector<GUIResource>& resources() const { return m_resources; }
+	[[nodiscard]] std::vector<GUIResource>& resources() { return m_resources; }
 	[[nodiscard]] const std::vector<GUIGeneralResource>& general_resources() const { return m_general_resources; }
+	[[nodiscard]] std::vector<GUIGeneralResource>& general_resources() { return m_general_resources; }
 	[[nodiscard]] const std::vector<GUIVertex>& vertices() const { return m_vertices; }
+	[[nodiscard]] std::vector<GUIVertex>& vertices() { return m_vertices; }
 
     template<class T> [[nodiscard]] u32 get_unused_id(const std::vector<T>& vec) const {
         return std::ranges::max_element(vec, [](const T& a, const T& b) { return a.ID < b.ID; })->ID + 1;
@@ -148,6 +217,16 @@ public:
 
 private:
     u32 get_animation_object_count(u32 anim_index) const;
+
+	void set_execution_param_start(u32 index);
+	void update_root_instances();
+	[[nodiscard]] u32 get_params_end() const; // end of the params in front of the execution params
+	template<class T> void splice_init_params_of(T& owner, u32 first, u32 erase, std::vector<GUIInitParam> items);
+	template<class T> void splice_params_of(T& owner, u32 first, u32 erase, std::vector<GUIParamData> items);
+	void splice_object_sequences(u32 index, u32 erase, std::vector<GUIObjectSequence> items);
+	void splice_objects(u32 index, u32 erase, std::vector<GUIObject> items);
+	void place_objects(u32 position, u32 animation_index, const GUIObjectData& data, GUIInsertResult& result);
+	void erase_object_data(u32 object_index, u32 sequence_count);
 
 private:
 	union {

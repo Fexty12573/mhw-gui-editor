@@ -2,6 +2,7 @@
 #include "Common.h"
 
 #include "BinaryReader.h"
+#include "BinaryWriter.h"
 
 #include <algorithm>
 #include <charconv>
@@ -77,6 +78,49 @@ std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path) {
 
     file->update_indices();
     return file;
+}
+
+void add_save_arguments(argparse::ArgumentParser& command) {
+    command.add_argument("-o", "--output").metavar("GUI").help("Where to save the modified file");
+    command.add_argument("--in-place").help("Overwrite the input file").flag();
+    command.add_argument("--dry-run").help("Only print what would change").flag();
+    command.add_argument("--no-dedupe").help("Write one key value entry per reference instead of sharing identical values").flag();
+}
+
+void check_save_arguments(const argparse::ArgumentParser& command) {
+    if (!command.get<bool>("--dry-run") && !command.get<bool>("--in-place") && !command.is_used("--output")) {
+        throw std::runtime_error("Say where to write the result: --output <file>, --in-place or --dry-run");
+    }
+}
+
+// Identical values share one key value entry unless --no-dedupe is given. The result is closer to the size of the original files
+// than with one entry per reference (what the editor's AllowMultipleReferences = false does).
+Settings get_save_settings(const argparse::ArgumentParser& command) {
+    auto settings = get_settings(command);
+    const bool dedupe = !command.get<bool>("--no-dedupe");
+
+    settings.AllowMultipleKV8References = dedupe;
+    settings.AllowMultipleKV32References = dedupe;
+    settings.AllowMultipleKV128References = dedupe;
+    return settings;
+}
+
+void save_result(const GUIFile& file, const argparse::ArgumentParser& command, const std::filesystem::path& input, json& result) {
+    if (command.get<bool>("--dry-run")) {
+        return;
+    }
+
+    const auto output = command.get<bool>("--in-place") ? input : std::filesystem::path(command.get<std::string>("--output"));
+    if (const auto parent = output.parent_path(); !parent.empty()) {
+        std::filesystem::create_directories(parent);
+    }
+
+    {
+        BinaryWriter writer(output);
+        file.save_to(writer, get_save_settings(command));
+    }
+
+    result["output"] = std::filesystem::absolute(output).generic_string();
 }
 
 std::filesystem::path resolve_texture_path(const GUIFile& file, const GUITexture& texture, const Settings& settings) {

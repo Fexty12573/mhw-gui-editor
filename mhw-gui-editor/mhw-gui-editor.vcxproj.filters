@@ -70,6 +70,9 @@
     <ClCompile Include="GUIFile.cpp">
       <Filter>Source Files\rGUI</Filter>
     </ClCompile>
+    <ClCompile Include="GUIFileEdit.cpp">
+      <Filter>Source Files\rGUI</Filter>
+    </ClCompile>
     <ClCompile Include="GUISequence.cpp">
       <Filter>Source Files\rGUI</Filter>
     </ClCompile>

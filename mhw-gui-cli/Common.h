@@ -24,6 +24,18 @@ void add_resource_arguments(argparse::ArgumentParser& command);
 // Reads a .gui file. Throws std::runtime_error if it can't be read or isn't a GUI file.
 [[nodiscard]] std::unique_ptr<GUIFile> load_gui_file(const std::filesystem::path& path);
 
+// Adds --output / --in-place / --dry-run / --no-dedupe, for the commands that change a file
+void add_save_arguments(argparse::ArgumentParser& command);
+
+// Throws unless the command line says where the result goes (call it before doing any work)
+void check_save_arguments(const argparse::ArgumentParser& command);
+
+// get_settings() with the optimizations of --no-dedupe. The command needs add_resource_arguments() and --no-dedupe.
+[[nodiscard]] Settings get_save_settings(const argparse::ArgumentParser& command);
+
+// Writes the file to where the save arguments say and adds the path as "output" to `result`. Does nothing with --dry-run.
+void save_result(const GUIFile& file, const argparse::ArgumentParser& command, const std::filesystem::path& input, json& result);
+
 // Where the editor would load the texture from (nativePC first, then chunk), empty if there is no such file
 [[nodiscard]] std::filesystem::path resolve_texture_path(const GUIFile& file, const GUITexture& texture, const Settings& settings);
 

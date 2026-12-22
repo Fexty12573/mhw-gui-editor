@@ -197,6 +197,7 @@
     <ClCompile Include="GUIEditor_TextureViewer.cpp" />
     <ClCompile Include="GUIExtendData.cpp" />
     <ClCompile Include="GUIFile.cpp" />
+    <ClCompile Include="GUIFileEdit.cpp" />
     <ClCompile Include="GUIFlow.cpp" />
     <ClCompile Include="GUIFlowProcess.cpp" />
     <ClCompile Include="GUIFontFilter.cpp" />
@@ -243,6 +244,7 @@
     <ClInclude Include="GUIEditor.h" />
     <ClInclude Include="GUIExtendData.h" />
     <ClInclude Include="GUIFile.h" />
+    <ClInclude Include="GUIFileData.h" />
     <ClInclude Include="GUIFlow.h" />
     <ClInclude Include="GUIFlowProcess.h" />
     <ClInclude Include="GUIFontFilter.h" />
