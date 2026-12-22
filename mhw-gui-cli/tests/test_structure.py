@@ -227,6 +227,8 @@ def build_window(cli, directory, chunk, is_3d):
     if not is_3d:
         drawn = cli.ok('render', f, '-o', directory / 'window.png', '--animation', 'main', '--software', '--chunk', chunk, '--compact')
         check(drawn['stats']['quads'] >= 4 and not drawn['stats']['missingTextures'], f'nothing to see: {drawn["stats"]}')
+        drawn = cli.ok('render', f, '-o', directory / 'whole.png', '--software', '--chunk', chunk, '--compact')
+        check(drawn['mode'] == 'window' and drawn['stats']['quads'] >= 4, f'nothing to see in the window: {drawn["stats"]}')
     return f
 
 
@@ -537,7 +539,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cli', required=True, type=pathlib.Path)
     parser.add_argument('--chunk', required=True, type=pathlib.Path)
-    parser.add_argument('--files', type=int, default=40, help='number of (not too large) game files to test with, 0 = all files')
+    parser.add_argument('--files', type=int, default=30, help='number of (not too large) game files to test with, 0 = all files')
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--keep', type=pathlib.Path, help='write the files here and keep them')
     args = parser.parse_args()

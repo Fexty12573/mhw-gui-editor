@@ -114,7 +114,7 @@ mhw-gui-cli add w.gui object --type cGUIObjTexture --name bg --animation window 
 mhw-gui-cli add w.gui object --type cGUIObjPolygon --name bar --parent 0 --in-place PosY=-40 Size=300,8,0,0 VertexColor=255,64,64,255
 mhw-gui-cli add w.gui instance --type cGUIInstAnimation --name window --animation window --in-place PosX=960 PosY=540
 mhw-gui-cli clone w.gui object:2 --name bar2 --in-place PosY=40                 # {"index": 3, "id": 4, ...}
-mhw-gui-cli render w.gui -i window --offset 960,540 --chunk corpus -o w.png
+mhw-gui-cli validate w.gui --chunk corpus && mhw-gui-cli render w.gui --chunk corpus -o w.png
 ```
 
 ### new
