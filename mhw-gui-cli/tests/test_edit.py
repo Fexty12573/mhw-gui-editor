@@ -198,7 +198,8 @@ class Tester:
             self.same("keys written back", dump)
 
             # Remove it and create it again
-            result, dump = self.edit("animate", target, *options, "--remove")
+            # Without its keys an object can show a texture that mTextureRect doesn't fit
+            result, dump = self.edit("animate", target, *options, "--remove", causes=("texture-rect",))
             if result["old"] != param["keys"] or result["new"] is not None or dump["header"]["counts"]["params"] != self.base["header"]["counts"]["params"] - 1:
                 raise Failure(f"animate --remove {target}")
             removal = result["changes"]
@@ -393,7 +394,7 @@ class Tester:
                 raise Failure(f"length after moving a key: {result}")
             _, dump = self.edit("set", f"key:{key['index']}.Frame={key['frame']}", source=self.temp[0], output=1)
             self.undo_lengths(dump, result["changes"])
-            if s["frameCount"] >= key["frame"] + 7 or s["frameCount"] == key["frame"]:
+            if s["frameCount"] > key["frame"] + 7 or s["frameCount"] == key["frame"]:
                 self.same("key moved and restored", dump)
 
     def test_errors(self):

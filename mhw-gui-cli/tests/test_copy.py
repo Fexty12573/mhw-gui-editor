@@ -334,7 +334,7 @@ class Comparison:
             self.instance(c, d, b, ids, unresolved)
 
 
-def check_file(g):
+def check_file(g, copies=1):
     """What holds for every file of the game"""
     problems = []
 
@@ -353,7 +353,7 @@ def check_file(g):
         check(len({r[column] for r in rows}) == len(rows), f'{what} names are not unique')
 
     unsorted = sum(ids != sorted(ids) for ids in ([s[0] for s in g.sequences_of(i)] for i in range(len(g.animations))))
-    check(unsorted <= 1, 'sequences are not sorted')  # one animation of the game
+    check(unsorted <= copies, 'sequences are not sorted')  # one animation of the game, as often as it was copied
 
     # Every object, object sequence, init param, param and key has one owner
     expected = 0
@@ -600,7 +600,7 @@ def one_copy(cli, chunk, source_path, target_path, seed, output):
             for name in ('textures', 'resources', 'general_resources', 'font_filters'):
                 if len(getattr(twice, name)) != len(getattr(after, name)):
                     raise Difference(f'the second copy added {name}')
-            for problem in check_file(twice):
+            for problem in check_file(twice, copies=2):
                 raise Difference('second copy: ' + problem)
             check_validation(cli, chunk, output, source_path, target_path, 2 * len(parts))
 
