@@ -11,9 +11,10 @@ namespace cli {
 
 namespace {
 
+// One picture
 struct RenderTarget {
-    const GUIAnimation* Animation = nullptr;
-    const GUIInstance* Instance = nullptr; // null if an animation was asked for directly
+    const GUIAnimation* Animation = nullptr; // null = the window
+    const GUIInstance* Instance = nullptr;   // null if an animation was asked for directly, the only instance to draw of a window
 };
 
 std::string safe_file_name(const std::string& name) {
@@ -41,11 +42,37 @@ void draw_checkerboard(ImDrawList* draw_list, u32 width, u32 height) {
     }
 }
 
-json stats_to_json(const GUIFile& file, const PreviewStats& stats) {
+const char* to_string(PreviewView view) {
+    switch (view) {
+    case PreviewView::Flat: return "2d";
+    case PreviewView::Camera3D: return "3d";
+    case PreviewView::Pixels3D: return "3d-pixels";
+    }
+
+    return "2d";
+}
+
+json bounds_to_json(const PreviewStats::Bounds& bounds) {
+    if (!bounds.Valid) {
+        return nullptr;
+    }
+
+    return {
+        { "min", json::array({ float_to_json(bounds.Min.x), float_to_json(bounds.Min.y) }) },
+        { "max", json::array({ float_to_json(bounds.Max.x), float_to_json(bounds.Max.y) }) },
+    };
+}
+
+json stats_to_json(const PreviewStats& stats, const PreviewLibrary& library) {
     json missing = json::array();
-    for (const auto id : stats.MissingTextureIds) {
-        const auto it = std::ranges::find_if(file.textures(), [id](const GUITexture& t) { return t.ID == id; });
-        missing.push_back({ { "id", id }, { "path", it != file.textures().end() ? it->Path : std::string{} } });
+    for (const auto& [owner, id] : stats.MissingTextures) {
+        const auto it = std::ranges::find(owner->textures(), id, &GUITexture::ID);
+        json entry = { { "id", id }, { "path", it != owner->textures().end() ? it->Path : std::string{} } };
+        if (const auto path = library.find_gui_path(owner)) {
+            entry["file"] = *path; // the texture belongs to another .gui file
+        }
+
+        missing.push_back(std::move(entry));
     }
 
     json unsupported = json::object();
@@ -53,21 +80,157 @@ json stats_to_json(const GUIFile& file, const PreviewStats& stats) {
         unsupported[enum_to_string(type)] = count;
     }
 
-    json bounds = nullptr;
-    if (stats.HasBounds) {
-        bounds = {
-            { "min", json::array({ float_to_json(stats.BoundsMin.x), float_to_json(stats.BoundsMin.y) }) },
-            { "max", json::array({ float_to_json(stats.BoundsMax.x), float_to_json(stats.BoundsMax.y) }) },
-        };
+    json approximations = json::object();
+    for (const auto& [what, count] : stats.Approximations) {
+        approximations[what] = count;
     }
 
     return {
         { "objectsVisited", stats.ObjectsVisited },
         { "quads", stats.Quads },
-        { "bounds", std::move(bounds) }, // of everything that was drawn, in image pixels (before clipping)
+        { "bounds", bounds_to_json(stats.Area) }, // of everything that was drawn, in image pixels (before clipping)
         { "missingTextures", std::move(missing) },
+        { "missingFiles", stats.MissingFiles },
         { "unsupportedObjects", std::move(unsupported) }, // visible, but the preview can't draw them yet
+        { "approximations", std::move(approximations) }, // drawn, but not exactly like in the game
     };
+}
+
+// How much of a drawing is inside of the image when it is moved by `offset`, 0 .. 1
+float get_visible_part(const PreviewStats::Bounds& area, ImVec2 offset, u32 width, u32 height) {
+    const auto overlap = [](float min, float max, float size) { return std::max(0.0f, std::min(max, size) - std::max(min, 0.0f)); };
+    const float total = (area.Max.x - area.Min.x) * (area.Max.y - area.Min.y);
+    const float visible = overlap(area.Min.x + offset.x, area.Max.x + offset.x, static_cast<float>(width))
+        * overlap(area.Min.y + offset.y, area.Max.y + offset.y, static_cast<float>(height));
+
+    return total > 0.0f ? visible / total : 1.0f;
+}
+
+const char* get_sequence_name(const GUIFile& file, const GUIAnimation& animation, u32 id) {
+    const auto sequence = playback::find_sequence(file, animation, id);
+    return sequence ? file.sequences()[animation.SequenceIndex + *sequence].Name.c_str() : "";
+}
+
+json instances_to_json(const GUIFile& file, const PreviewStats& stats, const PreviewLibrary& library) {
+    json result = json::array();
+    for (const auto& info : stats.Instances) {
+        json entry = {
+            { "index", info.Index },
+            { "name", file.instances()[info.Index].Name },
+            { "animation", { { "id", info.Animation->ID }, { "name", info.Animation->Name } } },
+        };
+
+        if (const auto path = library.find_gui_path(info.File)) {
+            entry["file"] = *path; // the animation belongs to another .gui file
+        }
+
+        if (info.SequenceId) {
+            entry["sequence"] = { { "id", *info.SequenceId }, { "name", get_sequence_name(*info.File, *info.Animation, *info.SequenceId) } };
+            entry["frame"] = float_to_json(info.Frame);
+        }
+
+        if (info.Copies > 1) {
+            entry["copies"] = info.Copies;
+        }
+
+        entry["bounds"] = bounds_to_json(info.Area);
+        result.push_back(std::move(entry));
+    }
+
+    return result;
+}
+
+// Position of a sequence (ID or name) in an animation
+u32 find_sequence(const GUIFile& file, const GUIAnimation& animation, const std::string& id_or_name) {
+    std::string candidates;
+    std::optional<u32> named;
+
+    for (u32 i = 0; i < animation.SequenceNum; ++i) {
+        const auto& sequence = file.sequences()[animation.SequenceIndex + i];
+        if (std::to_string(sequence.ID) == id_or_name) {
+            return i;
+        }
+
+        if (!named && sequence.Name == id_or_name) {
+            named = i;
+        }
+
+        candidates += (candidates.empty() ? "" : ", ") + std::to_string(sequence.ID) + " " + sequence.Name;
+    }
+
+    if (!named) {
+        throw std::runtime_error("Animation '" + animation.Name + "' has no sequence '" + id_or_name + "', it has: " + candidates);
+    }
+
+    return *named;
+}
+
+// Index of a PROCESS flow (ID or name)
+u32 find_process_flow(const GUIFile& file, const std::string& id_or_name) {
+    std::string candidates;
+    std::optional<u32> named;
+
+    for (u32 i = 0; i < file.flows().size(); ++i) {
+        const auto& flow = file.flows()[i];
+        if (flow.Type != FlowType::PROCESS) {
+            continue;
+        }
+
+        if (std::to_string(flow.ID) == id_or_name) {
+            return i;
+        }
+
+        if (!named && flow.Name == id_or_name) {
+            named = i;
+        }
+
+        candidates += (candidates.empty() ? "" : ", ") + std::to_string(flow.ID) + " " + flow.Name;
+    }
+
+    if (!named) {
+        throw std::runtime_error("There is no PROCESS flow '" + id_or_name + "', " + (candidates.empty() ? "the file has none" : "the file has: " + candidates));
+    }
+
+    return *named;
+}
+
+PreviewWindowOptions get_window_options(const argparse::ArgumentParser& command, GUIFile& file) {
+    PreviewWindowOptions options;
+
+    if (command.is_used("--flow")) {
+        // A single flow is played after the one that leads to it, a list says exactly what is played
+        const auto text = command.get<std::string>("--flow");
+        for (size_t start = 0; start <= text.size();) {
+            const auto end = std::min(text.find(',', start), text.size());
+            options.Flows.push_back(find_process_flow(file, text.substr(start, end - start)));
+            start = end + 1;
+        }
+
+        if (options.Flows.size() == 1) {
+            if (const auto intro = playback::find_intro_flow(file, options.Flows.front())) {
+                options.Flows.insert(options.Flows.begin(), *intro);
+            }
+        }
+    }
+
+    for (const auto& text : command.get<std::vector<std::string>>("--sequence")) {
+        const auto separator = text.rfind('=');
+        if (separator == std::string::npos) {
+            throw std::runtime_error("--sequence needs INSTANCE=SEQUENCE when a window is rendered (got '" + text + "'), or --instance / --animation");
+        }
+
+        const auto& instance = find_instance(file, text.substr(0, separator));
+        const auto animation = GUIPreviewRenderer::find_instance_animation(file, instance);
+        const auto name = text.substr(separator + 1);
+
+        if (!animation) {
+            throw std::runtime_error("Instance '" + instance.Name + "' doesn't play an animation of this file, its sequence can't be chosen");
+        }
+
+        options.Sequences[instance.Index] = file.sequences()[animation->SequenceIndex + find_sequence(file, *animation, name)].ID;
+    }
+
+    return options;
 }
 
 int run_render(const argparse::ArgumentParser& command) {
@@ -80,8 +243,21 @@ int run_render(const argparse::ArgumentParser& command) {
 
     // ---- what to render
     std::vector<RenderTarget> targets;
+    const bool all = command.get<bool>("--all");
+    const bool window = command.get<bool>("--window") || (!all && !command.is_used("--instance") && !command.is_used("--animation")
+        && !file->instances().empty());
 
-    if (command.get<bool>("--all")) {
+    if (command.get<bool>("--window") && (all || command.is_used("--animation"))) {
+        throw std::runtime_error("--window can only be combined with --instance, not with --animation or --all");
+    }
+
+    if (window && file->instances().empty()) {
+        throw std::runtime_error("The file has no instances, use --animation instead of --window");
+    }
+
+    if (window) {
+        targets.push_back({ nullptr, command.is_used("--instance") ? &find_instance(*file, command.get<std::string>("--instance")) : nullptr });
+    } else if (all) {
         for (const auto& inst : file->instances()) {
             if (const auto anim = GUIPreviewRenderer::find_instance_animation(*file, inst)) {
                 targets.push_back({ anim, &inst });
@@ -102,30 +278,43 @@ int run_render(const argparse::ArgumentParser& command) {
     } else if (command.is_used("--animation")) {
         targets.push_back({ &find_animation(*file, command.get<std::string>("--animation")), nullptr });
     } else {
-        // Like the game: the start instance, otherwise the first instance that has something to show
-        const auto start = file->get_start_instance_index();
-        if (start < file->instances().size()) {
-            if (const auto anim = GUIPreviewRenderer::find_instance_animation(*file, file->instances()[start])) {
-                targets.push_back({ anim, &file->instances()[start] });
-            }
-        }
-
-        for (const auto& inst : file->instances()) {
-            if (!targets.empty()) {
-                break;
-            }
-
-            if (const auto anim = GUIPreviewRenderer::find_instance_animation(*file, inst)) {
-                targets.push_back({ anim, &inst });
-            }
-        }
-
-        if (targets.empty() && !file->animations().empty()) {
-            targets.push_back({ &file->animations().front(), nullptr });
-        }
-
-        if (targets.empty()) {
+        // Without instances there is no window
+        if (file->animations().empty()) {
             throw std::runtime_error("The file has no animations to render");
+        }
+
+        targets.push_back({ &file->animations().front(), nullptr });
+    }
+
+    // ---- which state
+    std::optional<float> frame;
+    if (command.is_used("--frame")) {
+        frame = static_cast<float>(command.get<double>("--frame"));
+        if (!(*frame >= 0.0f)) {
+            throw std::runtime_error("--frame can't be negative");
+        }
+    }
+
+    const auto sequences = command.get<std::vector<std::string>>("--sequence");
+    PreviewWindowOptions window_options;
+
+    if (window) {
+        window_options = get_window_options(command, *file);
+        window_options.Frame = frame;
+        if (const auto* instance = targets.front().Instance) {
+            window_options.OnlyInstance = instance->Index;
+        }
+    } else {
+        if (command.is_used("--flow")) {
+            throw std::runtime_error("--flow is for windows, animations have sequences (--sequence)");
+        }
+
+        if (sequences.size() > 1) {
+            throw std::runtime_error("An animation plays one sequence, --sequence can't be repeated here");
+        }
+
+        if (frame && sequences.empty()) {
+            throw std::runtime_error("--frame needs --sequence when an animation is rendered, its rest state has no frames");
         }
     }
 
@@ -159,9 +348,10 @@ int run_render(const argparse::ArgumentParser& command) {
             " textures could not be loaded, their objects are drawn as red outlines. Check --chunk / --native / Config.toml.");
     }
 
+    PreviewLibrary library(settings, gfx.get_device(), gfx.get_context());
     GUIPreviewRenderer renderer(*file, gfx.get_device(), gfx.get_context());
+    renderer.set_library(&library);
 
-    const bool all = command.get<bool>("--all");
     const auto output = std::filesystem::path(command.get<std::string>("--output"));
 
     json renders = json::array();
@@ -172,33 +362,53 @@ int run_render(const argparse::ArgumentParser& command) {
                     draw_checkerboard(draw_list, width, height);
                 }
 
-                renderer.draw_animation(draw_list, *target.Animation, { 0, 0 }, draw_offset, draw_scale);
+                if (!target.Animation) {
+                    renderer.draw_window(draw_list, window_options, { 0, 0 }, draw_offset, draw_scale);
+                } else if (!sequences.empty()) {
+                    renderer.draw_animation(draw_list, *target.Animation, find_sequence(*file, *target.Animation, sequences.front()), frame,
+                        { 0, 0 }, draw_offset, draw_scale);
+                } else {
+                    renderer.draw_animation(draw_list, *target.Animation, { 0, 0 }, draw_offset, draw_scale);
+                }
             });
         };
 
         ImVec2 final_offset = offset;
         float final_scale = scale;
-        json fit_info = nullptr;
+        bool fitted = false, centered = false;
 
         if (fit) {
             // Draw once to measure, then move (and shrink, if needed) the drawing into the middle of the image
             (void)draw({ 0, 0 }, 1.0f);
 
-            if (const auto& stats = renderer.get_stats(); stats.HasBounds) {
+            if (const auto& area = renderer.get_stats().Area; area.Valid) {
                 constexpr float MARGIN = 0.04f;
-                const float bounds_width = std::max(stats.BoundsMax.x - stats.BoundsMin.x, 1.0f);
-                const float bounds_height = std::max(stats.BoundsMax.y - stats.BoundsMin.y, 1.0f);
+                const float bounds_width = std::max(area.Max.x - area.Min.x, 1.0f);
+                const float bounds_height = std::max(area.Max.y - area.Min.y, 1.0f);
 
                 final_scale = std::min({ 1.0f, static_cast<float>(width) * (1 - 2 * MARGIN) / bounds_width,
                     static_cast<float>(height) * (1 - 2 * MARGIN) / bounds_height });
 
-                const ImVec2 center = { (stats.BoundsMin.x + stats.BoundsMax.x) * 0.5f, (stats.BoundsMin.y + stats.BoundsMax.y) * 0.5f };
+                const ImVec2 center = { (area.Min.x + area.Max.x) * 0.5f, (area.Min.y + area.Max.y) * 0.5f };
                 final_offset = { static_cast<float>(width) * 0.5f - final_scale * center.x, static_cast<float>(height) * 0.5f - final_scale * center.y };
-                fit_info = true;
+                fitted = true;
             }
         }
 
-        const auto image = draw(final_offset, final_scale);
+        auto image = draw(final_offset, final_scale);
+
+        // Windows that the game puts somewhere itself (dialogs, menus) are built around the origin and would be cut off
+        if (!target.Animation && !fit && !command.is_used("--offset")) {
+            const auto area = renderer.get_stats().Area;
+            const ImVec2 center = { static_cast<float>(file->get_width()) * 0.5f, static_cast<float>(file->get_height()) * 0.5f };
+            const float visible = area.Valid ? get_visible_part(area, { 0, 0 }, width, height) : 1.0f;
+
+            if (visible < 0.5f && get_visible_part(area, center, width, height) > visible) {
+                final_offset = center;
+                centered = true;
+                image = draw(final_offset, final_scale);
+            }
+        }
 
         auto path = output;
         if (all) {
@@ -211,18 +421,51 @@ int run_render(const argparse::ArgumentParser& command) {
 
         json entry = {
             { "output", std::filesystem::absolute(path).generic_string() },
-            { "animation", { { "id", target.Animation->ID }, { "name", target.Animation->Name } } },
+            { "mode", target.Animation ? "animation" : "window" },
+            { "view", to_string(renderer.get_view()) },
             { "offset", json::array({ float_to_json(final_offset.x), float_to_json(final_offset.y) }) },
             { "scale", float_to_json(final_scale) },
-            { "stats", stats_to_json(*file, renderer.get_stats()) },
         };
 
-        if (!fit_info.is_null()) {
+        if (target.Animation) {
+            entry["animation"] = { { "id", target.Animation->ID }, { "name", target.Animation->Name } };
+            if (sequences.empty()) {
+                entry["sequence"] = nullptr; // the rest state
+            } else {
+                const auto index = find_sequence(*file, *target.Animation, sequences.front());
+                const auto& sequence = file->sequences()[target.Animation->SequenceIndex + index];
+                entry["sequence"] = { { "id", sequence.ID }, { "name", sequence.Name } };
+                entry["frame"] = float_to_json(renderer.get_frame());
+            }
+        } else {
+            entry["flows"] = json::array();
+            for (const auto& flow : renderer.get_flows()) {
+                entry["flows"].push_back({
+                    { "id", file->flows()[flow.FlowIndex].ID },
+                    { "name", file->flows()[flow.FlowIndex].Name },
+                    { "frames", float_to_json(flow.Duration) },
+                });
+            }
+
+            entry["frame"] = float_to_json(renderer.get_frame());
+        }
+
+        entry["stats"] = stats_to_json(renderer.get_stats(), library);
+
+        if (fitted) {
             entry["fitted"] = true;
+        }
+
+        if (centered) {
+            entry["centered"] = true; // the origin of the window was moved to the middle of the view
         }
 
         if (target.Instance) {
             entry["instance"] = { { "index", target.Instance->Index }, { "name", target.Instance->Name } };
+        }
+
+        if (window && command.get<bool>("--details")) {
+            entry["instances"] = instances_to_json(*file, renderer.get_stats(), library);
         }
 
         renders.push_back(std::move(entry));
@@ -256,14 +499,20 @@ int run_render(const argparse::ArgumentParser& command) {
 Command make_render_command() {
     auto parser = std::make_unique<argparse::ArgumentParser>("render");
     parser->add_description(
-        "Renders the preview of an animation (what the editor's Preview window shows) to a PNG, no window needed.\n"
-        "Without --instance / --animation / --all the start instance is rendered. Prints JSON that says what was drawn and "
-        "what could not be (missing textures, object types the preview doesn't support yet). Only MHW files are supported.");
+        "Renders the window a file describes to a PNG: all instances at their positions, in the state the main flow leaves them in.\n"
+        "With --instance / --animation / --all single animations are rendered instead, in their rest state unless --sequence is given. "
+        "Prints JSON that says what was drawn and what could not be (missing textures, object types the preview doesn't support yet). "
+        "Only MHW files are supported.");
     parser->add_argument("file").help("The .gui file");
     parser->add_argument("-o", "--output").metavar("PNG").required().help("Output file, a directory with --all");
-    parser->add_argument("-i", "--instance").metavar("INDEX|NAME").help("Render the animation this instance plays");
+    parser->add_argument("-i", "--instance").metavar("INDEX|NAME").help("Render the animation this instance plays, with --window: only this instance and its children");
     parser->add_argument("-a", "--animation").metavar("ID|NAME").help("Render this animation");
     parser->add_argument("--all").help("Render every instance that plays an animation of this file, to <output>/<index>_<name>.png").flag();
+    parser->add_argument("--window").help("Render the window. This is the default, needed to combine it with --instance").flag();
+    parser->add_argument("--flow").metavar("ID|NAME[,...]").help("Window: the flow to show instead of the main one, or a list of flows to play one after the other");
+    parser->add_argument("--sequence").metavar("ID|NAME").help("Animation: the sequence to play. Window: INSTANCE=SEQUENCE, can be repeated").append().default_value(std::vector<std::string>{});
+    parser->add_argument("--frame").metavar("N").help("Frame of the (last) flow / the sequence. Without it the state after everything that ends has ended").scan<'g', double>();
+    parser->add_argument("--details").help("Window: list the instances that were drawn").flag();
     parser->add_argument("--size").metavar("WxH").help("Image size, defaults to the view size of the file (usually 1920x1080)");
     parser->add_argument("--offset").metavar("X,Y").help("Moves the animation inside the view (the editor's Offset X / Y sliders)").default_value(std::string("0,0"));
     parser->add_argument("--scale").metavar("S").help("Zooms the animation around the view origin").scan<'g', double>().default_value(1.0);

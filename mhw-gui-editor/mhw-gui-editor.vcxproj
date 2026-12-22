@@ -211,7 +211,9 @@
     <ClCompile Include="GUIObject.cpp" />
     <ClCompile Include="GUIObjectSequence.cpp" />
     <ClCompile Include="GUIParam.cpp" />
+    <ClCompile Include="GUIPlayback.cpp" />
     <ClCompile Include="GUIPreview.cpp" />
+    <ClCompile Include="GUIPreviewLibrary.cpp" />
     <ClCompile Include="GUIResource.cpp" />
     <ClCompile Include="GUISequence.cpp" />
     <ClCompile Include="GUITexture.cpp" />
@@ -259,7 +261,9 @@
     <ClInclude Include="GUIObject.h" />
     <ClInclude Include="GUIObjectSequence.h" />
     <ClInclude Include="GUIParam.h" />
+    <ClInclude Include="GUIPlayback.h" />
     <ClInclude Include="GUIPreview.h" />
+    <ClInclude Include="GUIPreviewLibrary.h" />
     <ClInclude Include="GUIResource.h" />
     <ClInclude Include="GUISequence.h" />
     <ClInclude Include="GUITexture.h" />

@@ -1,8 +1,14 @@
 #include "pch.h"
 #include "GUIPreview.h"
 
+#include <d3dcompiler.h>
+
 #include <algorithm>
 #include <cmath>
+
+#include <imgui_internal.h>
+
+#pragma comment(lib, "d3dcompiler")
 
 // ---------------------------------------------------------------------------------------------------------------------
 // MHW preview
@@ -11,7 +17,8 @@
 // docs/mhw-gui-preview-notes.md. In short: objects form a tree (ChildIndex = first child, NextIndex = next sibling),
 // every cGUIObj2D has a world matrix built from its parent's (ReferencePosition / ReferenceRotation / ReferenceScale*),
 // Texture / Polygon draw one quad (corner colours, control point, Size), TextureSet draws a triangle strip from the
-// file's vertex buffer, ChildAnimationRoot embeds another animation.
+// file's vertex buffer, ChildAnimationRoot embeds another animation. Instances form a tree of the same kind, each of them
+// plays an animation. What changes over time (sequences, flows) is evaluated in GUIPlayback.cpp.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -21,6 +28,53 @@ constexpr float F32_EPSILON = 1.1920929e-07f;
 constexpr int MAX_OBJECT_DEPTH = 256;
 constexpr size_t MAX_QUADS_PER_BATCH = 8192; // keeps a batch below 64K vertices
 constexpr size_t MAX_TILES = 16384;
+constexpr u32 MAX_BUTTON_COPIES = 256;
+
+// The camera of the quest counter, measured in the running game at 1920x1080: a GUI unit is 28.6 pixels large, the origin of the
+// GUI is at (1014, 62) and the camera is 107 units away
+constexpr float CAMERA_PIXELS_PER_UNIT = 28.6f;
+constexpr float CAMERA_DISTANCE = 107.0f;
+constexpr ImVec2 CAMERA_ORIGIN = { 1014.0f / 1920.0f, 62.0f / 1080.0f }; // relative to the view
+
+// 3D files whose content reaches further than this (in units) aren't made for that camera, their units are pixels
+constexpr float MAX_WORLD_SIZE = 100.0f;
+
+// ImGui's own pixel shader with the parts of the engine's one that it lacks
+constexpr char PIXEL_SHADER[] = R"(
+cbuffer Constants : register(b0) {
+    float3 Ambient;
+    float Saturation;
+    float4 UseMask;
+};
+
+struct Input {
+    float4 Position : SV_POSITION;
+    float4 Color : COLOR0;
+    float2 UV : TEXCOORD0;
+};
+
+SamplerState Sampler0 : register(s0);
+Texture2D Texture0 : register(t0);
+Texture2D Mask : register(t1);
+
+float4 main(Input input) : SV_Target {
+    float4 color = input.Color * Texture0.Sample(Sampler0, input.UV);
+    color.rgb += Ambient;
+    color.rgb = saturate(lerp(color.rgb, dot(color.rgb, float3(0.299, 0.587, 0.114)), Saturation));
+
+    if (UseMask.x > 0) {
+        color.a *= Mask.Load(int3(input.Position.xy, 0)).a;
+    }
+
+    return color;
+}
+)";
+
+struct ShaderConstants {
+    float Ambient[3];
+    float Saturation;
+    float UseMask[4];
+};
 
 struct CornerColors {
     ImVec4 LT = { 1, 1, 1, 1 };
@@ -40,16 +94,21 @@ struct LocalRect {
     float X0, Y0, X1, Y1;
 };
 
-float length(const ImVec2& v) {
-    return std::sqrt(v.x * v.x + v.y * v.y);
+float length(const vector3& v) {
+    return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+vector3 rotate(const PreviewTransform& m, const vector3& v) {
+    return m.X * v.x + m.Y * v.y + m.Z * v.z;
 }
 
 // Row-vector convention: `a` is applied first, then `b`
 PreviewTransform concat(const PreviewTransform& a, const PreviewTransform& b) {
     PreviewTransform r;
-    r.X = b.X * a.X.x + b.Y * a.X.y;
-    r.Y = b.X * a.Y.x + b.Y * a.Y.y;
-    r.T = b.X * a.T.x + b.Y * a.T.y + b.T;
+    r.X = rotate(b, a.X);
+    r.Y = rotate(b, a.Y);
+    r.Z = rotate(b, a.Z);
+    r.T = rotate(b, a.T) + b.T;
     return r;
 }
 
@@ -61,92 +120,104 @@ ImU32 to_color(const ImVec4& color, const ImVec4& tint) {
     return ImGui::ColorConvertFloat4ToU32({ color.x * tint.x, color.y * tint.y, color.z * tint.z, color.w * tint.w });
 }
 
-template<class T>
-float get_float(GUIFile& file, const T& thing, std::string_view name, float default_value) {
-    const auto p = file.find_init_param(thing, name);
-    return p ? p->ValueFloat : default_value;
+// "Rotation" and "RotationZ" are the same property, in degrees (3D objects only have the latter)
+float get_rotation_z(const PropertyList& props) {
+    const auto entry = props.find("Rotation");
+    return entry ? entry->ValueFloat : props.get_float("RotationZ", 0.0f);
 }
 
-template<class T>
-u32 get_u32(GUIFile& file, const T& thing, std::string_view name, u32 default_value) {
-    const auto p = file.find_init_param(thing, name);
-    return p ? p->Value32 : default_value;
-}
-
-// Booleans come both as BOOL (value in the key value buffer) and INIT_BOOL (value stored inline)
-template<class T>
-bool get_bool(GUIFile& file, const T& thing, std::string_view name, bool default_value) {
-    const auto p = file.find_init_param(thing, name);
-    if (!p) {
-        return default_value;
-    }
-
-    return p->Type == ParamType::BOOL ? p->ValueBool : p->Value32 != 0;
-}
-
-// Builds the object -> view transform from the parent's one, see cGUIObj2D world matrix update (0x142335eb0):
+// Builds the object -> view transform from the parent's one, see cGUIObj2D world matrix update (0x142335eb0), instances
+// (0x142348d80) use the same formula:
 //   ref   = (ReferencePosition ? parent translation : 0), (ReferenceRotation ? parent axes / parent scale : identity)
 //   local = diag(sizeScale) * Rot(Rotation), translation = Pos * positionScale
 //   world = local * ref
 // where per axis ReferenceScale* selects whether the parent's scale (length of its axis) applies to the position
 // (POSITION), the size (SIZE), both (FULL) or neither (NONE).
 // Objects without a position (Root, ColorAdjust, ...) are not cGUIObj2D and pass the parent's transform on.
-PreviewTransform compose_object_transform(GUIFile& file, const GUIObject& obj, const PreviewTransform& parent) {
-    if (!file.find_init_param(obj, "PosX")) {
+// `anchor` replaces the position of the parent, for instances with an Alignment.
+PreviewTransform compose_transform(const PropertyList& props, const PreviewTransform& parent, const vector3* anchor = nullptr) {
+    if (!props.find("PosX")) {
         return parent;
     }
 
-    const auto pos = ImVec2{ get_float(file, obj, "PosX", 0.0f), get_float(file, obj, "PosY", 0.0f) };
+    const vector3 pos = { props.get_float("PosX", 0.0f), props.get_float("PosY", 0.0f), props.get_float("PosZ", 0.0f) };
 
-    // "Rotation" and "RotationZ" are the same property, in degrees (3D objects only have the latter)
-    float rotation = 0.0f;
-    if (const auto p = file.find_init_param(obj, "Rotation")) {
-        rotation = p->ValueFloat;
-    } else if (const auto p_z = file.find_init_param(obj, "RotationZ")) {
-        rotation = p_z->ValueFloat;
-    }
-
-    // Only Null / ChildAnimationRoot objects have their own scale (Texture etc. are sized through `Size`)
-    const auto own_scale = ImVec2{ get_float(file, obj, "SclX", 1.0f), get_float(file, obj, "SclY", 1.0f) };
-
-    const bool reference_position = get_bool(file, obj, "ReferencePosition", true);
-    const bool reference_rotation = get_bool(file, obj, "ReferenceRotation", true);
-    const auto reference_scale_x = static_cast<ScalingType>(get_u32(file, obj, "ReferenceScaleX", static_cast<u32>(ScalingType::FULL)));
-    const auto reference_scale_y = static_cast<ScalingType>(get_u32(file, obj, "ReferenceScaleY", static_cast<u32>(ScalingType::FULL)));
-
-    const float parent_scale_x = length(parent.X);
-    const float parent_scale_y = length(parent.Y);
+    // Only Null / ChildAnimationRoot objects and instances have their own scale (Texture etc. are sized through `Size`)
+    const vector3 own_scale = { props.get_float("SclX", 1.0f), props.get_float("SclY", 1.0f), props.get_float("SclZ", 1.0f) };
+    const vector3 parent_scale = { length(parent.X), length(parent.Y), length(parent.Z) };
 
     PreviewTransform reference;
-    if (reference_position) {
-        reference.T = parent.T;
+    if (props.get_bool("ReferencePosition", true)) {
+        reference.T = anchor ? *anchor : parent.T;
     }
 
-    if (reference_rotation) {
-        reference.X = parent_scale_x >= F32_EPSILON ? parent.X * (1.0f / parent_scale_x) : parent.X;
-        reference.Y = parent_scale_y >= F32_EPSILON ? parent.Y * (1.0f / parent_scale_y) : parent.Y;
+    if (props.get_bool("ReferenceRotation", true)) {
+        reference.X = parent_scale.x >= F32_EPSILON ? parent.X * (1.0f / parent_scale.x) : parent.X;
+        reference.Y = parent_scale.y >= F32_EPSILON ? parent.Y * (1.0f / parent_scale.y) : parent.Y;
+        reference.Z = parent_scale.z >= F32_EPSILON ? parent.Z * (1.0f / parent_scale.z) : parent.Z;
     }
 
-    const auto applies_to_position = [](ScalingType type) { return type == ScalingType::POSITION || type == ScalingType::FULL; };
-    const auto applies_to_size = [](ScalingType type) { return type == ScalingType::SIZE || type == ScalingType::FULL; };
+    const auto get_scaling = [&](std::string_view name) {
+        return static_cast<ScalingType>(props.get_u32(name, static_cast<u32>(ScalingType::FULL)));
+    };
 
-    const float size_scale_x = (applies_to_size(reference_scale_x) ? parent_scale_x : 1.0f) * own_scale.x;
-    const float size_scale_y = (applies_to_size(reference_scale_y) ? parent_scale_y : 1.0f) * own_scale.y;
-    const float position_scale_x = applies_to_position(reference_scale_x) ? parent_scale_x : 1.0f;
-    const float position_scale_y = applies_to_position(reference_scale_y) ? parent_scale_y : 1.0f;
+    const auto size_scale = [](ScalingType type, float parent_scale, float own) {
+        return (type == ScalingType::SIZE || type == ScalingType::FULL ? parent_scale : 1.0f) * own;
+    };
 
-    // MtMatrix::setRotTransXYZ with only RotationZ: row 0 = (cos, sin), row 1 = (-sin, cos). Y points down, so a
+    const auto position_scale = [](ScalingType type, float parent_scale) {
+        return type == ScalingType::POSITION || type == ScalingType::FULL ? parent_scale : 1.0f;
+    };
+
+    const auto scaling_x = get_scaling("ReferenceScaleX");
+    const auto scaling_y = get_scaling("ReferenceScaleY");
+    const auto scaling_z = get_scaling("ReferenceScaleZ");
+
+    // MtMatrix::setRotTransXYZ. With only RotationZ: row 0 = (cos, sin), row 1 = (-sin, cos). Y points down in 2D files, so a
     // positive angle turns clockwise on screen.
-    const float radians = rotation * DEG_TO_RAD;
+    const float radians = get_rotation_z(props) * DEG_TO_RAD;
     const float c = std::cos(radians);
     const float s = std::sin(radians);
 
     PreviewTransform local;
-    local.X = { c * size_scale_x, s * size_scale_x };
-    local.Y = { -s * size_scale_y, c * size_scale_y };
-    local.T = { pos.x * position_scale_x, pos.y * position_scale_y };
+    local.X = { c, s, 0 };
+    local.Y = { -s, c, 0 };
+
+    const float rotation_x = props.get_float("RotationX", 0.0f) * DEG_TO_RAD;
+    const float rotation_y = props.get_float("RotationY", 0.0f) * DEG_TO_RAD;
+
+    if (rotation_x != 0.0f || rotation_y != 0.0f) {
+        PreviewTransform rot_x, rot_y;
+        rot_x.Y = { 0, std::cos(rotation_x), std::sin(rotation_x) };
+        rot_x.Z = { 0, -std::sin(rotation_x), std::cos(rotation_x) };
+        rot_y.X = { std::cos(rotation_y), 0, -std::sin(rotation_y) };
+        rot_y.Z = { std::sin(rotation_y), 0, std::cos(rotation_y) };
+        local = concat(concat(rot_x, rot_y), local);
+    }
+
+    local.X *= size_scale(scaling_x, parent_scale.x, own_scale.x);
+    local.Y *= size_scale(scaling_y, parent_scale.y, own_scale.y);
+    local.Z *= size_scale(scaling_z, parent_scale.z, own_scale.z);
+
+    local.T = {
+        pos.x * position_scale(scaling_x, parent_scale.x),
+        pos.y * position_scale(scaling_y, parent_scale.y),
+        pos.z * position_scale(scaling_z, parent_scale.z)
+    };
 
     return concat(local, reference);
+}
+
+// See uGUI::updateAlignment (0x1423559b0): the point of the view an aligned instance is placed at instead of its parent's position
+std::optional<vector3> get_alignment_anchor(const PropertyList& props, float width, float height) {
+    const u32 alignment = props.get_u32("Alignment", 0);
+    if (alignment < 1 || alignment > 9) {
+        return std::nullopt;
+    }
+
+    const auto column = static_cast<float>((alignment - 1) % 3);
+    const auto row = static_cast<float>((alignment - 1) / 3);
+    return vector3{ width * column * 0.5f, height * row * 0.5f, 0.0f };
 }
 
 // cGUIObj2D::getControlPointRect (0x142341400): bits 0-1 = horizontal anchor, bits 2-3 = vertical anchor
@@ -160,11 +231,11 @@ LocalRect get_control_point_rect(u32 control_point, ImVec2 size) {
     return { x0, y0, x0 + size.x, y0 + size.y };
 }
 
-// The corner colours are set by the init params in file order (cGUIObjPolygon::setVertexColor*, 0x142345590 and friends)
-CornerColors read_corner_colors(GUIFile& file, const GUIObject& obj) {
+// The corner colours are set by the params in file order (cGUIObjPolygon::setVertexColor*, 0x142345590 and friends)
+CornerColors read_corner_colors(const PropertyList& props) {
     CornerColors colors;
 
-    for (const auto& param : file.get_init_params(obj)) {
+    for (const auto& param : props.entries()) {
         const auto& name = param.Name;
 
         if (param.Type == ParamType::VECTOR) {
@@ -189,7 +260,7 @@ CornerColors read_corner_colors(GUIFile& file, const GUIObject& obj) {
             } else if (name == "VertexColorRB") {
                 colors.RB = value;
             } else if (name == "VertexRGB") {
-                // Not normalized by GUIInitParam::read (the name has no "Color" in it), 0..255 like the alpha
+                // Not normalized when reading (the name has no "Color" in it), 0..255 like the alpha
                 for (auto* corner : { &colors.LT, &colors.RT, &colors.LB, &colors.RB }) {
                     corner->x = value.x / 255.0f;
                     corner->y = value.y / 255.0f;
@@ -205,15 +276,16 @@ CornerColors read_corner_colors(GUIFile& file, const GUIObject& obj) {
     return colors;
 }
 
-// Appends one quad in triangle strip order (LT, RT, LB, RB)
-void add_rect_quad(std::vector<PreviewVertex>& out, const PreviewContext& ctx,
+// Appends one quad in triangle strip order (LT, RT, LB, RB). Rectangles of objects always grow downwards on the screen.
+void add_rect_quad(std::vector<PreviewVertex>& out, const PreviewProjection& projection, const PreviewContext& ctx,
     float x0, float y0, float x1, float y1, ImVec2 uv_lt, ImVec2 uv_rb, const CornerColors& colors) {
-    const ImVec2 corners[4] = { { x0, y0 }, { x1, y0 }, { x0, y1 }, { x1, y1 } };
+    const float down = projection.View == PreviewView::Flat ? 1.0f : -1.0f;
+    const vector3 corners[4] = { { x0, y0 * down, 0 }, { x1, y0 * down, 0 }, { x0, y1 * down, 0 }, { x1, y1 * down, 0 } };
     const ImVec2 uvs[4] = { uv_lt, { uv_rb.x, uv_lt.y }, { uv_lt.x, uv_rb.y }, uv_rb };
     const ImVec4* cols[4] = { &colors.LT, &colors.RT, &colors.LB, &colors.RB };
 
     for (auto i = 0; i < 4; ++i) {
-        out.push_back({ ctx.Origin + ctx.World.apply(corners[i]), uvs[i], to_color(*cols[i], ctx.Tint) });
+        out.push_back({ projection.project(ctx.World.apply(corners[i])), uvs[i], to_color(*cols[i], ctx.Tint) });
     }
 }
 
@@ -285,18 +357,210 @@ bool make_blend_desc(BlendState state, D3D11_BLEND_DESC& desc) {
     }
 }
 
+// Colour modifiers of a cGUIObjColorAdjust or an instance, see the colour stacks 0x1425a53d0 (SCALING) and 0x1425a5350 (ATTRIBUTE)
+void apply_color_control(const PropertyList& props, PreviewContext& ctx) {
+    switch (static_cast<ColorControl>(props.get_u32("ColorControl", static_cast<u32>(ColorControl::NONE)))) {
+    case ColorControl::SCALING:
+        if (const auto ambient = props.get_vector("AmbientColor")) {
+            ctx.Ambient = ctx.Ambient + ctx.Tint * to_vec4(*ambient);
+        }
+
+        // ColorScale is a 0..1 multiplier (it is excluded from the 0..255 colour normalization)
+        if (const auto scale = props.get_vector("ColorScale")) {
+            ctx.Tint = ctx.Tint * to_vec4(*scale);
+        }
+        break;
+    case ColorControl::ATTRIBUTE:
+        ctx.Saturation = std::clamp(ctx.Saturation + props.get_float("Saturation", 0.0f), -1.0f, 1.0f);
+        break;
+    default:
+        break;
+    }
+}
+
+bool is_alpha_mask(const PropertyList& props) {
+    const auto mask = static_cast<MaskType>(props.get_u32("Mask", 0));
+    return mask == MaskType::ALPHA || mask == MaskType::ALPHA_ADD;
+}
+
+bool is_visible(const PropertyList& props) {
+    return props.get_bool("Visible", true) && !props.get_bool("ForceVisibleOff", false);
+}
+
+s32 get_priority(const PropertyList& props) {
+    return static_cast<s32>(props.get_u32("Priority", 0));
+}
+
+// Masks only leave what is inside of `area`
+void clip_bounds(PreviewContext& ctx, const PreviewStats::Bounds& area) {
+    const ImVec2 min = area.Min, max = area.Max;
+    ctx.ClipMin = ctx.HasClip ? ImMax(ctx.ClipMin, min) : min;
+    ctx.ClipMax = ImMax(ctx.HasClip ? ImMin(ctx.ClipMax, max) : max, ctx.ClipMin);
+    ctx.HasClip = true;
+}
+
+// The indices of a chain of siblings. Corrupt files could contain a loop, so the walk is bounded by the size of the table.
+template<class T>
+std::vector<u32> get_siblings(const std::vector<T>& table, s32 first) {
+    std::vector<u32> result;
+    for (auto index = first; index >= 0 && static_cast<size_t>(index) < table.size() && result.size() < table.size(); index = table[index].NextIndex) {
+        result.push_back(static_cast<u32>(index));
+    }
+
+    return result;
+}
+
 } // namespace
 
-PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, BlendState blend) {
+void PreviewRenderState::apply() {
+    if (Sampler) {
+        Context->PSGetSamplers(0, 1, SavedSampler.ReleaseAndGetAddressOf());
+        Context->PSSetSamplers(0, 1, Sampler.GetAddressOf());
+    }
+
+    if (Blend) {
+        const FLOAT factor[4] = { 1, 1, 1, 1 };
+        Context->OMGetBlendState(SavedBlend.ReleaseAndGetAddressOf(), SavedBlendFactor, &SavedSampleMask);
+        Context->OMSetBlendState(Blend.Get(), factor, 0xFFFFFFFF);
+    }
+
+    if (Shader) {
+        Context->PSGetShader(SavedShader.ReleaseAndGetAddressOf(), nullptr, nullptr);
+        Context->PSGetConstantBuffers(0, 1, SavedConstants.ReleaseAndGetAddressOf());
+        Context->PSSetShader(Shader.Get(), nullptr, 0);
+        Context->PSSetConstantBuffers(0, 1, Constants.GetAddressOf());
+
+        if (Mask) {
+            Context->PSSetShaderResources(1, 1, Mask->GetAddressOf());
+        }
+    }
+}
+
+void PreviewRenderState::restore() {
+    if (Sampler) {
+        Context->PSSetSamplers(0, 1, SavedSampler.GetAddressOf());
+        SavedSampler.Reset();
+    }
+
+    if (Blend) {
+        Context->OMSetBlendState(SavedBlend.Get(), SavedBlendFactor, SavedSampleMask);
+        SavedBlend.Reset();
+    }
+
+    if (Shader) {
+        Context->PSSetShader(SavedShader.Get(), nullptr, 0);
+        Context->PSSetConstantBuffers(0, 1, SavedConstants.GetAddressOf());
+        SavedShader.Reset();
+        SavedConstants.Reset();
+
+        if (Mask) {
+            // It can't stay bound, the next mask is drawn into the same texture
+            ID3D11ShaderResourceView* const none = nullptr;
+            Context->PSSetShaderResources(1, 1, &none);
+        }
+    }
+}
+
+void PreviewMask::begin(const PreviewMask* add_to) {
+    Context->OMGetRenderTargets(1, SavedTarget.ReleaseAndGetAddressOf(), SavedDepth.ReleaseAndGetAddressOf());
+    if (!SavedTarget) {
+        return;
+    }
+
+    // As large as the target, so a mask pixel is at the same position as the pixel it is for
+    Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> target;
+    SavedTarget->GetResource(resource.GetAddressOf());
+
+    D3D11_TEXTURE2D_DESC desc{}, current{};
+    if (SUCCEEDED(resource.As(&target))) {
+        target->GetDesc(&desc);
+    }
+
+    if (Texture) {
+        Texture->GetDesc(&current);
+    }
+
+    if (!Texture || current.Width != desc.Width || current.Height != desc.Height) {
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc = { 1, 0 };
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = 0;
+        desc.MiscFlags = 0;
+
+        Texture.Reset();
+        Target.Reset();
+        View.Reset();
+
+        if (FAILED(Device->CreateTexture2D(&desc, nullptr, &Texture))
+            || FAILED(Device->CreateRenderTargetView(Texture.Get(), nullptr, &Target))
+            || FAILED(Device->CreateShaderResourceView(Texture.Get(), nullptr, &View))) {
+            Target.Reset();
+            return;
+        }
+    }
+
+    if (add_to && add_to->Texture) {
+        Context->CopyResource(Texture.Get(), add_to->Texture.Get());
+    } else {
+        constexpr FLOAT empty[4] = {};
+        Context->ClearRenderTargetView(Target.Get(), empty);
+    }
+
+    Context->OMSetRenderTargets(1, Target.GetAddressOf(), nullptr);
+}
+
+void PreviewMask::end() {
+    if (SavedTarget) {
+        Context->OMSetRenderTargets(1, SavedTarget.GetAddressOf(), SavedDepth.Get());
+    }
+
+    SavedTarget.Reset();
+    SavedDepth.Reset();
+}
+
+ImVec2 PreviewProjection::project(const vector3& p) const {
+    if (View == PreviewView::Flat) {
+        return Offset + ImVec2{ p.x, p.y };
+    }
+
+    const ImVec2 center = ViewSize * 0.5f;
+    if (View == PreviewView::Pixels3D) {
+        return Offset + (center + ImVec2{ p.x, -p.y }) * Scale;
+    }
+
+    const float perspective = CAMERA_DISTANCE / std::max(CAMERA_DISTANCE - p.z, 1.0f);
+    const float unit = CAMERA_PIXELS_PER_UNIT * ViewSize.y / 1080.0f;
+    const ImVec2 position = CAMERA_ORIGIN * ViewSize + ImVec2{ p.x, -p.y } * unit;
+    return Offset + (center + (position - center) * perspective) * Scale;
+}
+
+GUIPreviewRenderer::GUIPreviewRenderer(GUIFile& file, ID3D11Device* device, ID3D11DeviceContext* context)
+    : m_file(file), m_device(device), m_context(context) {
+}
+
+PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx) {
     D3D11_BLEND_DESC blend_desc{};
     const bool override_blend = make_blend_desc(blend, blend_desc);
     const bool override_sampler = sampler != SamplerMode::WrapLinear; // ImGui's own sampler is linear + wrap
 
-    if (!override_blend && !override_sampler) {
+    const bool has_ambient = ctx.Ambient.x != 0.0f || ctx.Ambient.y != 0.0f || ctx.Ambient.z != 0.0f;
+    const bool override_shader = has_ambient || ctx.Saturation != 0.0f || ctx.Mask >= 0;
+
+    if (!override_blend && !override_sampler && !override_shader) {
         return nullptr;
     }
 
-    const u32 key = (static_cast<u32>(sampler) << 8) | (override_blend ? static_cast<u32>(blend) : 0u);
+    const RenderStateKey key = {
+        .Sampler = sampler,
+        .Blend = override_blend ? static_cast<u32>(blend) : 0u,
+        .Color = { ctx.Ambient.x, ctx.Ambient.y, ctx.Ambient.z, ctx.Saturation },
+        .Mask = ctx.Mask,
+    };
+
     if (const auto it = m_render_states.find(key); it != m_render_states.end()) {
         return it->second.get();
     }
@@ -317,48 +581,198 @@ PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, Bl
         m_device->CreateBlendState(&blend_desc, state->Blend.GetAddressOf());
     }
 
+    if (override_shader) {
+        if (!m_shader) {
+            Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
+            if (FAILED(D3DCompile(PIXEL_SHADER, sizeof PIXEL_SHADER - 1, nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, &code, &errors))
+                || FAILED(m_device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &m_shader))) {
+                throw std::runtime_error("Could not create the pixel shader of the preview");
+            }
+        }
+
+        const ShaderConstants constants = {
+            .Ambient = { ctx.Ambient.x, ctx.Ambient.y, ctx.Ambient.z },
+            .Saturation = ctx.Saturation,
+            .UseMask = { ctx.Mask >= 0 ? 1.0f : 0.0f },
+        };
+
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof constants;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+
+        const D3D11_SUBRESOURCE_DATA data = { .pSysMem = &constants };
+        if (FAILED(m_device->CreateBuffer(&desc, &data, &state->Constants))) {
+            throw std::runtime_error("Could not create a constant buffer for the preview");
+        }
+
+        state->Shader = m_shader;
+        state->Mask = ctx.Mask >= 0 ? std::addressof(get_mask(ctx.Mask).View) : nullptr;
+    }
+
     return m_render_states.emplace(key, std::move(state)).first->second.get();
 }
 
-void GUIPreviewRenderer::draw_object_chain(s32 first_object_index, const PreviewContext& parent_ctx, std::vector<u32>& anim_stack) {
-    // Corrupt files could contain a sibling loop, so the walk is bounded by the object count
-    auto index = first_object_index;
-    for (size_t steps = 0; index >= 0 && static_cast<size_t>(index) < m_file.objects().size() && steps <= m_file.objects().size(); ++steps) {
-        const auto& obj = m_file.objects()[index];
-        draw_object(obj, parent_ctx, anim_stack);
-        index = obj.NextIndex;
+PreviewMask& GUIPreviewRenderer::get_mask(int index) {
+    while (static_cast<size_t>(index) >= m_masks.size()) {
+        auto mask = std::make_unique<PreviewMask>();
+        mask->Device = m_device;
+        mask->Context = m_context;
+        m_masks.push_back(std::move(mask));
+    }
+
+    return *m_masks[index];
+}
+
+// Everything that is drawn until end_mask() goes into the next free mask
+void GUIPreviewRenderer::begin_mask(const PreviewContext& ctx, bool add) {
+    struct Arguments {
+        PreviewMask* Mask;
+        const PreviewMask* AddTo;
+    };
+
+    Arguments arguments = {
+        .Mask = &get_mask(ctx.MaskCount),
+        .AddTo = add && ctx.Mask >= 0 ? &get_mask(ctx.Mask) : nullptr,
+    };
+
+    // ImGui keeps a copy of the arguments
+    m_draw_list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+        const auto* args = static_cast<const Arguments*>(cmd->UserCallbackData);
+        args->Mask->begin(args->AddTo);
+    }, &arguments, sizeof arguments);
+}
+
+void GUIPreviewRenderer::end_mask(const PreviewContext& ctx) {
+    m_draw_list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+        static_cast<PreviewMask*>(cmd->UserCallbackData)->end();
+    }, &get_mask(ctx.MaskCount));
+}
+
+// Makes the mask that was just drawn count for everything that uses the context
+void GUIPreviewRenderer::enter_mask(PreviewContext& ctx, const PreviewStats::Bounds& bounds, bool add) {
+    ctx.Mask = ctx.MaskCount++;
+
+    auto area = bounds;
+    if (add && ctx.HasClip) {
+        area.extend(ctx.ClipMin);
+        area.extend(ctx.ClipMax);
+        ctx.HasClip = false;
+    }
+
+    clip_bounds(ctx, area);
+}
+
+void GUIPreviewRenderer::extend_bounds(const PreviewContext& ctx, ImVec2 p) {
+    if (ctx.HasClip) {
+        if (ctx.ClipMin.x >= ctx.ClipMax.x || ctx.ClipMin.y >= ctx.ClipMax.y) {
+            return; // nothing is left
+        }
+
+        p = ImClamp(p, ctx.ClipMin, ctx.ClipMax);
+    }
+
+    m_stats.Area.extend(p);
+    if (m_instance_bounds) {
+        m_instance_bounds->extend(p);
     }
 }
 
-void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext& parent_ctx, std::vector<u32>& anim_stack) {
+GUIPreviewRenderer::AnimationRef GUIPreviewRenderer::find_animation(GUIFile& file, u32 resource_id, u32 animation_id) {
+    GUIFile* source = &file;
+
+    if (resource_id != 0xFFFFFFFF) {
+        if (!m_library) {
+            return {};
+        }
+
+        const auto resource = std::ranges::find(file.resources(), resource_id, &GUIResource::ID);
+        if (resource == file.resources().end()) {
+            return { &file, nullptr };
+        }
+
+        source = m_library->get_gui(resource->Path);
+        if (!source) {
+            m_stats.MissingFiles.insert(resource->Path);
+            return { &file, nullptr };
+        }
+    }
+
+    const auto it = std::ranges::find(source->animations(), animation_id, &GUIAnimation::ID);
+    return { source, it != source->animations().end() ? &*it : nullptr };
+}
+
+void GUIPreviewRenderer::measure_sequence(const GUIFile& file, const GUIObject& obj, const AnimationPlayback& playback, float speed) {
+    if (playback.is_rest() || speed <= 0.0f) {
+        return;
+    }
+
+    const auto& item = playback.History.back();
+    const auto* sequence = playback::get_object_sequence(file, obj, item.Sequence);
+    if (!sequence || sequence->ParamNum == 0) {
+        return;
+    }
+
+    // A loop never ends, but it can have an intro
+    const auto frames = static_cast<float>((sequence->Attr & 1) != 0 ? sequence->LoopStart : sequence->FrameCount);
+    m_measured_end = std::max(m_measured_end, playback::END_OF_TIME - (item.Elapsed - frames) / speed);
+}
+
+void GUIPreviewRenderer::draw_object_chain(const Scope& scope, s32 first_object_index, const PreviewContext& parent_ctx, AnimationStack& anim_stack) {
     if (parent_ctx.Depth > MAX_OBJECT_DEPTH) {
         return;
     }
 
+    // Siblings are drawn by Priority, those with the same one in the order of the file
+    std::vector<std::pair<const GUIObject*, PropertyList>> objects;
+    for (const auto index : get_siblings(scope.File->objects(), first_object_index)) {
+        const auto& obj = scope.File->objects()[index];
+        objects.emplace_back(&obj, playback::evaluate_object(*scope.File, obj, *scope.Playback));
+    }
+
+    std::ranges::stable_sort(objects, {}, [](const auto& entry) { return get_priority(entry.second); });
+
+    for (const auto& [obj, props] : objects) {
+        draw_object(scope, *obj, props, parent_ctx, anim_stack);
+    }
+}
+
+void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, const PropertyList& props, const PreviewContext& parent_ctx, AnimationStack& anim_stack) {
     // An invisible object hides its whole subtree (but not its siblings)
-    if (!get_bool(m_file, obj, "Visible", true) || get_bool(m_file, obj, "ForceVisibleOff", false)) {
+    if (!is_visible(props)) {
         return;
     }
 
     ++m_stats.ObjectsVisited;
 
+    if (m_measuring) {
+        measure_sequence(*scope.File, obj, *scope.Playback, parent_ctx.Speed);
+    }
+
     PreviewContext ctx = parent_ctx;
     ctx.Depth = parent_ctx.Depth + 1;
-    ctx.World = compose_object_transform(m_file, obj, parent_ctx.World);
+    ctx.World = compose_transform(props, parent_ctx.World);
 
     ImDrawList* const draw_list = m_draw_list;
+    GUIFile& file = *scope.File;
 
-    const auto find_texture = [this](const GUIInitParam* param) -> const GUITexture* {
-        if (!param || param->Value32 == 0xFFFFFFFF) {
+    const auto find_texture = [&](std::string_view name) -> const GUITexture* {
+        const auto it = std::ranges::find(file.textures(), props.get_u32(name, 0xFFFFFFFF), &GUITexture::ID);
+        if (it == file.textures().end()) {
             return nullptr;
         }
 
-        const auto it = std::ranges::find_if(m_file.textures(), [param](const GUITexture& tex) {
-            return tex.ID == param->Value32;
-        });
+        if (!m_measuring && m_library && &file != &m_file && !it->RenderTexture.is_valid()) {
+            m_library->load_texture(*it);
+        }
 
-        return it != m_file.textures().end() ? &*it : nullptr;
+        return &*it;
     };
+
+    // Children of a mask are only visible inside of it, the mask itself isn't
+    const bool adds_to_mask = static_cast<MaskType>(props.get_u32("Mask", 0)) == MaskType::ALPHA_ADD;
+    bool is_mask = is_alpha_mask(props);
+    PreviewStats::Bounds mask_bounds;
 
     // Draws the vertices with the object's sampler / blend state. A missing texture is outlined instead.
     const auto submit = [&](const std::vector<PreviewVertex>& vertices, const GUITexture* texture) {
@@ -366,19 +780,53 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
             return;
         }
 
-        for (const auto& vertex : vertices) {
-            m_stats.extend_bounds(vertex.Pos);
+        const auto blend = static_cast<BlendState>(props.get_u32("BlendState", 0));
+        const auto sampler = static_cast<SamplerMode>(props.get_u32("SamplerState", 0));
+
+        // Fully transparent quads count neither for the picture nor for its bounds
+        const bool transparent = blend != BlendState::Add && blend != BlendState::Mul
+            && std::ranges::all_of(vertices, [](const PreviewVertex& v) { return (v.Col & IM_COL32_A_MASK) == 0; });
+
+        if (transparent && !is_mask) {
+            return;
         }
 
         if (texture && !texture->RenderTexture.is_valid()) {
-            m_stats.MissingTextureIds.insert(texture->ID);
+            m_stats.MissingTextures.emplace(&file, texture->ID);
+            is_mask = false; // better show too much than nothing at all
+
+            for (const auto& vertex : vertices) {
+                extend_bounds(ctx, vertex.Pos);
+            }
+
             draw_list->AddQuad(vertices[0].Pos, vertices[1].Pos, vertices[3].Pos, vertices[2].Pos, IM_COL32(255, 80, 80, 110));
             return;
         }
 
-        const auto sampler = static_cast<SamplerMode>(get_u32(m_file, obj, "SamplerState", 0));
-        const auto blend = static_cast<BlendState>(get_u32(m_file, obj, "BlendState", 0));
-        const auto state = get_render_state(sampler, blend);
+        if (blend > BlendState::BlendInvAlpha && blend != BlendState::Add && blend != BlendState::Mul
+            && blend != BlendState::AddAlpha && blend != BlendState::AddInvAlpha) {
+            ++m_stats.Approximations["BlendState " + std::string(enum_to_string(blend)) + " (drawn as BlendAlpha)"];
+        }
+
+        PreviewContext state_ctx = ctx;
+
+        if (is_mask) {
+            for (const auto& vertex : vertices) {
+                mask_bounds.extend(vertex.Pos);
+            }
+
+            // A mask inside of another one is cut off by it, unless it adds to it
+            begin_mask(ctx, adds_to_mask);
+            if (adds_to_mask) {
+                state_ctx.Mask = -1;
+            }
+        } else {
+            for (const auto& vertex : vertices) {
+                extend_bounds(ctx, vertex.Pos);
+            }
+        }
+
+        const auto state = get_render_state(sampler, blend, state_ctx);
 
         if (state) {
             draw_list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
@@ -394,27 +842,40 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
                 static_cast<PreviewRenderState*>(cmd->UserCallbackData)->restore();
             }, state);
         }
+
+        if (is_mask) {
+            end_mask(ctx);
+        }
     };
 
     std::vector<PreviewVertex> vertices;
+    bool pop_clip_rect = false;
+
+    // The rectangles are only needed to find out how large the content of a 3D file is
+    const auto measure_rect = [&](const LocalRect& rect) {
+        for (const auto& corner : { vector3{ rect.X0, rect.Y0, 0 }, vector3{ rect.X1, rect.Y1, 0 } }) {
+            const auto p = ctx.World.apply(corner);
+            m_measured_size = std::max({ m_measured_size, std::abs(p.x), std::abs(p.y) });
+        }
+    };
 
     switch (obj.Type) {
-    case ObjectType::cGUIObjColorAdjust: {
-        // ColorScale is a 0..1 multiplier (it is excluded from the 0..255 colour normalization)
-        if (const auto p_scale = m_file.find_init_param(obj, "ColorScale")) {
-            ctx.Tint = ctx.Tint * to_vec4(p_scale->ValueVector);
+    case ObjectType::cGUIObjColorAdjust:
+        apply_color_control(props, ctx);
+        if (ctx.Tint.w <= 0.0f) {
+            return; // nothing below is visible, the engine doesn't draw it either
         }
-    } break;
+        break;
 
     case ObjectType::cGUIObjPolygon: [[fallthrough]];
     case ObjectType::cGUIObjTexture: {
         const bool is_texture = obj.Type == ObjectType::cGUIObjTexture;
-        const auto p_size = m_file.find_init_param(obj, "Size");
-        const auto p_rect = m_file.find_init_param(obj, "mTextureRect");
+        const auto p_size = props.get_vector("Size");
+        const auto p_rect = props.get_vector("mTextureRect");
         const GUITexture* texture = nullptr;
 
         if (is_texture) {
-            texture = find_texture(m_file.find_init_param(obj, "Texture"));
+            texture = find_texture("Texture");
             if (!texture || texture->Width == 0 || texture->Height == 0) {
                 break;
             }
@@ -426,15 +887,15 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
         // mTextureRect = (left, top, right, bottom) in texture pixels
         float rect_l = 0.0f, rect_t = 0.0f, rect_r = texture_width, rect_b = texture_height;
         if (p_rect) {
-            rect_l = p_rect->ValueVector.x;
-            rect_t = p_rect->ValueVector.y;
-            rect_r = p_rect->ValueVector.z;
-            rect_b = p_rect->ValueVector.w;
+            rect_l = p_rect->x;
+            rect_t = p_rect->y;
+            rect_r = p_rect->z;
+            rect_b = p_rect->w;
         }
 
         ImVec2 size = { 0, 0 };
         if (p_size) {
-            size = { p_size->ValueVector.x, p_size->ValueVector.y };
+            size = { p_size->x, p_size->y };
         } else if (is_texture) {
             size = { std::abs(rect_r - rect_l), std::abs(rect_b - rect_t) };
         }
@@ -443,12 +904,21 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
             break;
         }
 
-        const auto colors = read_corner_colors(m_file, obj);
-        const auto rect = get_control_point_rect(get_u32(m_file, obj, "ControlPoint", 0), size);
+        const auto rect = get_control_point_rect(props.get_u32("ControlPoint", 0), size);
+        if (m_measuring) {
+            measure_rect(rect);
+            break;
+        }
+
+        if (props.get_bool("Reverse", false)) {
+            ++m_stats.Approximations["Reverse (ignored)"];
+        }
+
+        const auto colors = read_corner_colors(props);
 
         // With a linear sampler the engine insets the UV rect by half a texel (cGUIObjTexture::drawQuad)
         float uv_l = rect_l, uv_t = rect_t, uv_r = rect_r, uv_b = rect_b;
-        if (is_texture && get_u32(m_file, obj, "SamplerState", 0) < 2) {
+        if (is_texture && props.get_u32("SamplerState", 0) < 2) {
             const float inset_x = rect_r < rect_l ? -0.5f : 0.5f;
             const float inset_y = rect_b < rect_t ? -0.5f : 0.5f;
             uv_l += inset_x;
@@ -457,7 +927,7 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
             uv_b -= inset_y;
         }
 
-        const auto tiling = static_cast<TilingMode>(get_u32(m_file, obj, "Tiling", 0));
+        const auto tiling = static_cast<TilingMode>(props.get_u32("Tiling", 0));
 
         if (is_texture && tiling != TilingMode::TILING_NONE) {
             // cGUIObjTexture::drawTiled: the texture rect is repeated over the object's size, starting at the top left
@@ -498,7 +968,7 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
                         const float x1 = std::min(x0 + tile_w, max_x);
                         const float u1 = (x1 - x0) / tile_w * (uv_r - uv_l) + uv_l;
 
-                        add_rect_quad(vertices, ctx, x0, y0, x1, y1,
+                        add_rect_quad(vertices, m_projection, ctx, x0, y0, x1, y1,
                             { uv_l / texture_width, uv_t / texture_height },
                             { u1 / texture_width, v1 / texture_height },
                             colors);
@@ -510,7 +980,7 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
             }
         }
 
-        add_rect_quad(vertices, ctx, rect.X0, rect.Y0, rect.X1, rect.Y1,
+        add_rect_quad(vertices, m_projection, ctx, rect.X0, rect.Y0, rect.X1, rect.Y1,
             { uv_l / texture_width, uv_t / texture_height },
             { uv_r / texture_width, uv_b / texture_height },
             colors);
@@ -522,7 +992,7 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
         // The geometry lives in the file's vertex buffer, see "cGUIObjTextureSet" in docs/mhw-gui-preview-notes.md:
         // the engine vertex is 2 x vector4 (position, texel), a quad is 4 strip vertices followed by 2 degenerate ones
         // and the whole set is `DataNum * 6 - 2` vertices starting at `VertexIndex`.
-        const auto texture = find_texture(m_file.find_init_param(obj, "Texture"));
+        const auto texture = find_texture("Texture");
         const auto quad_count = static_cast<size_t>(obj.ExtendData.TextureSet.DataNum);
         const auto first_vertex = static_cast<size_t>(obj.ExtendData.TextureSet.VertexIndex);
 
@@ -530,11 +1000,11 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
             break;
         }
 
-        if ((first_vertex + quad_count * 6 - 2) * 2 > m_file.vertices().size()) {
+        if ((first_vertex + quad_count * 6 - 2) * 2 > file.vertices().size()) {
             break; // corrupt / unexpected data
         }
 
-        const auto colors = read_corner_colors(m_file, obj); // a single tint, all corners are equal for this type
+        const auto colors = read_corner_colors(props); // a single tint, all corners are equal for this type
         const auto color = to_color(colors.LT, ctx.Tint);
 
         vertices.reserve(quad_count * 4);
@@ -542,11 +1012,16 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
         for (size_t q = 0; q < quad_count; ++q) {
             for (size_t i = 0; i < 4; ++i) {
                 const size_t vertex = first_vertex + q * 6 + i;
-                const auto& position = m_file.vertices()[vertex * 2].V;
-                const auto& texel = m_file.vertices()[vertex * 2 + 1].V;
+                const auto& position = file.vertices()[vertex * 2].V;
+                const auto& texel = file.vertices()[vertex * 2 + 1].V;
+
+                if (m_measuring) {
+                    measure_rect({ position.x, position.y, position.x, position.y });
+                    continue;
+                }
 
                 vertices.push_back({
-                    ctx.Origin + ctx.World.apply({ position.x, position.y }),
+                    m_projection.project(ctx.World.apply({ position.x, position.y, 0.0f })),
                     { texel.x / static_cast<float>(texture->Width), texel.y / static_cast<float>(texture->Height) },
                     color
                 });
@@ -557,28 +1032,46 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
     } break;
 
     case ObjectType::cGUIObjChildAnimationRoot: {
-        // Only animations of this file are supported (GUIResourceId == -1), they are drawn in this object's space
         const auto& data = obj.ExtendData.ChildAnimationRoot;
         if (obj.ExtendDataOffset == -1 || data.AnimationId == -1) {
             break;
         }
 
-        if (data.GUIResourceId != -1) {
-            ++m_stats.UnsupportedObjects[obj.Type]; // refers to an animation of another file
+        const auto [child_file, child_animation] = find_animation(file, static_cast<u32>(data.GUIResourceId), static_cast<u32>(data.AnimationId));
+        if (!child_file) {
+            ++m_stats.UnsupportedObjects[obj.Type]; // refers to an animation of another file that isn't available
             break;
         }
 
-        const auto anim = std::ranges::find_if(m_file.animations(), [&data](const GUIAnimation& a) {
-            return a.ID == static_cast<u32>(data.AnimationId);
-        });
-
-        if (anim == m_file.animations().end() || std::ranges::find(anim_stack, anim->ID) != anim_stack.end()) {
+        const std::pair<const GUIFile*, u32> key = { child_file, static_cast<u32>(data.AnimationId) };
+        if (!child_animation || std::ranges::find(anim_stack, key) != anim_stack.end()) {
             break; // unknown animation or a cycle
         }
 
-        anim_stack.push_back(anim->ID);
-        draw_object_chain(static_cast<s32>(anim->RootObjectIndex), ctx, anim_stack);
+        // It is drawn in this object's space
+        const auto child_playback = playback::evaluate_child_animation(file, obj, *scope.Playback, *child_file, *child_animation);
+        anim_stack.push_back(key);
+        draw_object_chain({ child_file, &child_playback }, static_cast<s32>(child_animation->RootObjectIndex), ctx, anim_stack);
         anim_stack.pop_back();
+    } break;
+
+    case ObjectType::cGUIObjScissorMask: {
+        const auto size = props.get_vector("Size");
+        if (m_measuring || !size || !props.get_bool("Enable", true)) {
+            break;
+        }
+
+        // Children are cut off at the rectangle. ImGui can only clip to an upright one, that is what all files have.
+        const auto rect = get_control_point_rect(props.get_u32("ControlPoint", 0), { size->x, size->y });
+        add_rect_quad(vertices, m_projection, ctx, rect.X0, rect.Y0, rect.X1, rect.Y1, {}, {}, {});
+        PreviewStats::Bounds area;
+        for (const auto& vertex : vertices) {
+            area.extend(vertex.Pos);
+        }
+
+        clip_bounds(ctx, area);
+        draw_list->PushClipRect(area.Min, area.Max, true);
+        pop_clip_rect = true;
     } break;
 
     case ObjectType::cGUIObjRoot: [[fallthrough]];
@@ -587,18 +1080,199 @@ void GUIPreviewRenderer::draw_object(const GUIObject& obj, const PreviewContext&
         break; // nothing to see
 
     default:
-        // Message, Text, Effect, Material, ScissorMask, ... draw nothing (yet) but still have children
+        // Message, Text, Effect, Material, ... draw nothing (yet) but still have children
+        is_mask = false;
         ++m_stats.UnsupportedObjects[obj.Type];
         break;
     }
 
+    if (is_mask && !m_measuring) {
+        if (mask_bounds.Valid) {
+            enter_mask(ctx, mask_bounds, adds_to_mask);
+        } else if (!adds_to_mask) {
+            return; // an empty mask, e.g. of a gauge at 0%
+        }
+    }
+
     if (obj.ChildIndex != -1) {
-        draw_object_chain(obj.ChildIndex, ctx, anim_stack);
+        draw_object_chain(scope, obj.ChildIndex, ctx, anim_stack);
+    }
+
+    if (pop_clip_rect) {
+        draw_list->PopClipRect();
     }
 }
 
-GUIPreviewRenderer::GUIPreviewRenderer(GUIFile& file, ID3D11Device* device, ID3D11DeviceContext* context)
-    : m_file(file), m_device(device), m_context(context) {
+void GUIPreviewRenderer::draw_instance_chain(s32 first_instance_index, const PreviewContext& parent_ctx, bool visible) {
+    if (parent_ctx.Depth > MAX_OBJECT_DEPTH) {
+        return;
+    }
+
+    auto instances = get_siblings(m_file.instances(), first_instance_index);
+    std::ranges::stable_sort(instances, {}, [&](u32 index) { return get_priority(m_instances[index].Properties); });
+
+    for (const auto index : instances) {
+        draw_instance(index, m_instances[index].Properties, parent_ctx, visible, false);
+    }
+}
+
+// `visible` is false on the way to the instance that is the only one to draw, `copy` for the second and later copies of a button
+void GUIPreviewRenderer::draw_instance(u32 index, const PropertyList& props, const PreviewContext& parent_ctx, bool visible, bool copy) {
+    const auto& instance = m_file.instances()[index];
+    const auto& state = m_instances[index];
+
+    // Instances that don't run or are invisible hide everything below them, see 0x14234dd60
+    if (!state.Executing || !is_visible(props)) {
+        return;
+    }
+
+    if (m_only_instance == index) {
+        visible = true;
+    }
+
+    PreviewContext ctx = parent_ctx;
+    ctx.Depth = parent_ctx.Depth + 1;
+
+    // Aligned instances keep their distance to a corner / side of the view
+    std::optional<vector3> anchor;
+    if (!m_file.is_3d()) {
+        anchor = get_alignment_anchor(props, m_projection.ViewSize.x, m_projection.ViewSize.y);
+        if (anchor) {
+            anchor = m_root_transform.apply(*anchor);
+        }
+    }
+
+    ctx.World = compose_transform(props, parent_ctx.World, anchor ? &*anchor : nullptr);
+
+    apply_color_control(props, ctx);
+    if (ctx.Tint.w <= 0.0f) {
+        return;
+    }
+
+    if (instance.Type == ObjectType::cGUIInstScissorMask && !m_measuring) {
+        if (const auto size = props.get_vector("Size"); size && props.get_bool("Enable", true)) {
+            const auto rect = get_control_point_rect(props.get_u32("ControlPoint", 0), { size->x, size->y });
+            std::vector<PreviewVertex> vertices;
+            add_rect_quad(vertices, m_projection, ctx, rect.X0, rect.Y0, rect.X1, rect.Y1, {}, {}, {});
+
+            PreviewStats::Bounds bounds;
+            for (const auto& vertex : vertices) {
+                bounds.extend(vertex.Pos);
+            }
+
+            clip_bounds(ctx, bounds);
+            m_draw_list->PushClipRect(bounds.Min, bounds.Max, true);
+        }
+    }
+
+    // The animation
+    const auto animation_id = props.get_u32("AnimationId", 0xFFFFFFFF);
+    const auto resource_id = props.get_u32("ResourceId", 0xFFFFFFFF);
+
+    if (visible && animation_id != 0xFFFFFFFF) {
+        PreviewStats::Instance info{ .Index = index };
+        const auto [file, animation] = find_animation(m_file, resource_id, animation_id);
+
+        if (!file) {
+            ++m_stats.UnsupportedObjects[instance.Type]; // the animation is in another file that isn't available
+        } else if (animation) {
+            AnimationPlayback playback;
+            for (const auto& [sequence_id, elapsed] : state.Sequences) {
+                if (const auto sequence = playback::find_sequence(*file, *animation, sequence_id)) {
+                    playback.History.push_back({ *sequence, elapsed });
+                    info.SequenceId = sequence_id;
+                    info.Frame = elapsed;
+                }
+            }
+
+            PreviewContext animation_ctx = ctx;
+            animation_ctx.Speed = props.get_float("Speed", 1.0f);
+
+            // The animation of a masking instance isn't drawn, child instances are only visible where it is
+            const bool adds_to_mask = static_cast<MaskType>(props.get_u32("Mask", 0)) == MaskType::ALPHA_ADD;
+            const bool is_mask = is_alpha_mask(props) && !m_measuring;
+            const auto saved_area = m_stats.Area;
+
+            if (is_mask) {
+                begin_mask(ctx, adds_to_mask);
+                ++animation_ctx.MaskCount;
+                if (adds_to_mask) {
+                    animation_ctx.Mask = -1;
+                }
+            }
+
+            m_instance_bounds = &info.Area;
+
+            AnimationStack anim_stack = { { file, animation->ID } };
+            draw_object_chain({ file, &playback }, static_cast<s32>(animation->RootObjectIndex), animation_ctx, anim_stack);
+
+            m_instance_bounds = nullptr;
+            info.File = file;
+            info.Animation = animation;
+
+            if (is_mask) {
+                end_mask(ctx);
+                m_stats.Area = saved_area;
+                enter_mask(ctx, info.Area, adds_to_mask);
+            }
+
+            if (!copy) {
+                m_stats.Instances.push_back(info);
+            } else if (const auto it = std::ranges::find(m_stats.Instances, index, &PreviewStats::Instance::Index); it != m_stats.Instances.end()) {
+                ++it->Copies;
+            }
+        }
+    }
+
+    // The children
+    if (instance.Type == ObjectType::cGUIInstButtonList && props.get_u32("DuplicateNum", 0) > 0) {
+        draw_button_list(index, props, ctx, visible);
+    } else {
+        draw_instance_chain(instance.ChildIndex, ctx, visible);
+    }
+
+    if (instance.Type == ObjectType::cGUIInstScissorMask && !m_measuring && props.get_vector("Size") && props.get_bool("Enable", true)) {
+        m_draw_list->PopClipRect();
+    }
+}
+
+// The engine fills a list by copying its first button (0x140b7fef0), the original ones are hidden
+void GUIPreviewRenderer::draw_button_list(u32 index, const PropertyList& props, const PreviewContext& ctx, bool visible) {
+    const auto count = std::min(props.get_u32("DuplicateNum", 0), MAX_BUTTON_COPIES);
+    const float distance = props.get_float("DuplicateSpace", 0.0f) + props.get_float("DuplicateButtonSize", 0.0f);
+    const char* const axis = props.get_u32("Type", 0) == 1 ? "PosX" : "PosY";
+
+    auto children = get_siblings(m_file.instances(), m_file.instances()[index].ChildIndex);
+    std::ranges::stable_sort(children, {}, [&](u32 child) { return get_priority(m_instances[child].Properties); });
+
+    std::optional<u32> button;
+    for (const auto child : get_siblings(m_file.instances(), m_file.instances()[index].ChildIndex)) {
+        if (!button && m_file.instances()[child].Type == ObjectType::cGUIInstAutoAnimation) {
+            button = child;
+        }
+    }
+
+    for (const auto child : children) {
+        if (m_file.instances()[child].Type != ObjectType::cGUIInstAutoAnimation) {
+            draw_instance(child, m_instances[child].Properties, ctx, visible, false);
+            continue;
+        }
+
+        if (child != button) {
+            continue;
+        }
+
+        for (u32 i = 0; i < count; ++i) {
+            PropertyList copy = m_instances[child].Properties;
+            copy.add(PropertyList::Entry{
+                .Name = axis,
+                .Type = ParamType::FLOAT,
+                .ValueFloat = copy.get_float(axis, 0.0f) + static_cast<float>(i) * distance
+            });
+
+            draw_instance(child, copy, ctx, visible, i > 0);
+        }
+    }
 }
 
 const GUIAnimation* GUIPreviewRenderer::find_instance_animation(GUIFile& file, const GUIInstance& instance) {
@@ -619,18 +1293,168 @@ const GUIAnimation* GUIPreviewRenderer::find_instance_animation(GUIFile& file, c
     return it != file.animations().end() ? &*it : nullptr;
 }
 
-void GUIPreviewRenderer::draw_animation(ImDrawList* draw_list, const GUIAnimation& animation, ImVec2 origin, ImVec2 offset, float scale) {
+void GUIPreviewRenderer::begin_drawing(ImDrawList* draw_list, ImVec2 origin, ImVec2 offset, float scale) {
     m_draw_list = draw_list;
     m_stats = {};
+    m_projection.ViewSize = { static_cast<float>(m_file.get_width()), static_cast<float>(m_file.get_height()) };
+    m_root_transform = {};
+
+    if (!m_file.is_3d()) {
+        m_projection.View = PreviewView::Flat;
+        m_projection.Offset = origin;
+        m_root_transform.X = { scale, 0, 0 };
+        m_root_transform.Y = { 0, scale, 0 };
+        m_root_transform.T = { offset.x, offset.y, 0 };
+    } else {
+        m_projection.View = m_measured_size > MAX_WORLD_SIZE ? PreviewView::Pixels3D : PreviewView::Camera3D;
+        m_projection.Offset = origin + offset;
+        m_projection.Scale = scale;
+    }
+}
+
+template<class F>
+float GUIPreviewRenderer::measure(F&& draw) {
+    m_measuring = true;
+    m_measured_end = 0.0f;
+    m_measured_size = 0.0f;
+    m_root_transform = {};
+    m_projection.ViewSize = { static_cast<float>(m_file.get_width()), static_cast<float>(m_file.get_height()) };
 
     PreviewContext ctx;
-    ctx.Origin = origin;
-    ctx.World.X = { scale, 0 };
-    ctx.World.Y = { 0, scale };
-    ctx.World.T = offset;
+    draw(ctx);
 
-    std::vector<u32> anim_stack = { animation.ID };
-    draw_object_chain(static_cast<s32>(animation.RootObjectIndex), ctx, anim_stack);
+    m_measuring = false;
+    return std::ceil(m_measured_end);
+}
 
+void GUIPreviewRenderer::draw_animation(ImDrawList* draw_list, const GUIAnimation& animation, ImVec2 origin, ImVec2 offset, float scale) {
+    const AnimationPlayback rest;
+    m_flows.clear();
+    m_frame = 0.0f;
+
+    const auto draw = [&](const PreviewContext& ctx) {
+        AnimationStack anim_stack = { { &m_file, animation.ID } };
+        draw_object_chain({ &m_file, &rest }, static_cast<s32>(animation.RootObjectIndex), ctx, anim_stack);
+    };
+
+    if (m_file.is_3d()) {
+        (void)measure(draw);
+    }
+
+    begin_drawing(draw_list, origin, offset, scale);
+    draw({ .World = m_root_transform });
+    m_draw_list = nullptr;
+}
+
+void GUIPreviewRenderer::draw_animation(ImDrawList* draw_list, const GUIAnimation& animation, u32 sequence, std::optional<float> frame,
+    ImVec2 origin, ImVec2 offset, float scale) {
+    AnimationPlayback playback{ .History = { { sequence, playback::END_OF_TIME } } };
+    m_flows.clear();
+
+    const auto draw = [&](const PreviewContext& ctx) {
+        AnimationStack anim_stack = { { &m_file, animation.ID } };
+        draw_object_chain({ &m_file, &playback }, static_cast<s32>(animation.RootObjectIndex), ctx, anim_stack);
+    };
+
+    const float end = measure(draw);
+    m_frame = frame.value_or(end);
+    playback.History.back().Elapsed = m_frame;
+
+    begin_drawing(draw_list, origin, offset, scale);
+    draw({ .World = m_root_transform });
+    m_draw_list = nullptr;
+}
+
+void GUIPreviewRenderer::draw_window(ImDrawList* draw_list, const PreviewWindowOptions& options, ImVec2 origin, ImVec2 offset, float scale) {
+    // ---- which flows
+    std::vector<u32> flows = options.Flows;
+    if (flows.empty()) {
+        if (const auto main = playback::find_main_flow(m_file)) {
+            if (const auto intro = playback::find_intro_flow(m_file, *main)) {
+                flows.push_back(*intro);
+            }
+
+            flows.push_back(*main);
+        }
+    }
+
+    m_only_instance = options.OnlyInstance;
+
+    const auto evaluate = [&] {
+        m_instances = playback::evaluate_instances(m_file, m_flows);
+
+        // A sequence that was asked for starts with the last flow
+        for (const auto& [index, sequence] : options.Sequences) {
+            if (index < m_instances.size()) {
+                const float speed = m_instances[index].Properties.get_float("Speed", 1.0f);
+                m_instances[index].Sequences = { { sequence, (m_flows.empty() ? m_frame : m_flows.back().Duration) * speed } };
+            }
+        }
+
+        // Without flows there is no timeline, everything just started with its own sequence
+        if (m_flows.empty()) {
+            for (auto& instance : m_instances) {
+                if (!instance.Sequences.empty()) {
+                    instance.Sequences.back().second = m_frame * instance.Properties.get_float("Speed", 1.0f);
+                }
+            }
+        }
+    };
+
+    const auto draw = [&](const PreviewContext& ctx) {
+        // Files have a single root instance, or a few next to each other
+        const auto start = m_file.get_start_instance_index();
+        draw_instance_chain(start < m_file.instances().size() ? static_cast<s32>(start) : 0, ctx, !options.OnlyInstance);
+    };
+
+    // Plays the last flow until nothing but loops moves any more
+    const auto measure_end = [&] {
+        m_frame = playback::END_OF_TIME;
+        evaluate();
+        return measure(draw);
+    };
+
+    // ---- how long. Flows that wait for their animations end with them, those that wait for the game just have to be finished
+    m_flows.clear();
+
+    for (const auto flow : flows) {
+        const auto* process = playback::get_flow_process(m_file, flow);
+        if (!process) {
+            continue;
+        }
+
+        const auto total = static_cast<float>(process->TotalFrameCount);
+        const bool is_last = flow == flows.back();
+
+        m_flows.push_back({ flow, playback::END_OF_TIME });
+        float duration = total;
+
+        if (is_last || process->EndCondition != EndConditionType::FLOW_ANIMATION_END) {
+            duration = std::max(measure_end(), total);
+        }
+
+        if (process->EndCondition == EndConditionType::FRAME_COUNT && !is_last) {
+            duration = static_cast<float>(process->EndConditionParam);
+        }
+
+        if (is_last && options.Frame) {
+            duration = *options.Frame;
+        }
+
+        m_flows.back().Duration = duration;
+    }
+
+    if (m_flows.empty()) {
+        const float end = measure_end();
+        m_frame = options.Frame.value_or(end);
+    } else {
+        m_frame = m_flows.back().Duration;
+    }
+
+    evaluate();
+
+    // ---- draw
+    begin_drawing(draw_list, origin, offset, scale);
+    draw({ .World = m_root_transform });
     m_draw_list = nullptr;
 }
