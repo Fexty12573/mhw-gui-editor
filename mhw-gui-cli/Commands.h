@@ -17,6 +17,8 @@ struct Command {
 [[nodiscard]] Command make_dump_command();
 [[nodiscard]] Command make_render_command();
 [[nodiscard]] Command make_set_command();
+[[nodiscard]] Command make_animate_command();
+[[nodiscard]] Command make_sequence_command();
 [[nodiscard]] Command make_roundtrip_command();
 
 // Adds --compact, for the commands that print JSON

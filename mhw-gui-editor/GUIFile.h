@@ -135,9 +135,6 @@ public:
 	[[nodiscard]] std::vector<GUIQuad> get_quads(u32 object_index) const;
 	void set_quads(u32 object_index, const std::vector<GUIQuad>& quads);
 
-	// 3D files (header.attr & 2): objects have RotationX / Y / Z instead of Rotation, vertices have Y pointing up
-	[[nodiscard]] bool is_3d() const { return (m_attr & 2) != 0; }
-
 	// Sets TotalFrameCount of the flow processes to the last key frame of their params. insert_instance_tree() / erase_instance_tree()
 	// do it on their own, call it after splice_params() / set_keys() on a flow process.
 	void update_flow_frame_counts();

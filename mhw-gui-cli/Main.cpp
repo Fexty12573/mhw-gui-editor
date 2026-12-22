@@ -35,6 +35,8 @@ int main(int argc, char** argv) {
     add("dump", cli::make_dump_command());
     add("render", cli::make_render_command());
     add("set", cli::make_set_command());
+    add("animate", cli::make_animate_command());
+    add("sequence", cli::make_sequence_command());
     add("roundtrip", cli::make_roundtrip_command());
 
     try {

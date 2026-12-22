@@ -30,6 +30,13 @@ struct DumpOptions {
 [[nodiscard]] json init_param_to_json(const GUIInitParam& param);
 [[nodiscard]] json init_params_to_json(const GUIFile& file, u32 first, u32 count);
 
+// An animated param with its key frames: {index, name, type, parentId, keys: [{value, index, frame, mode, curve?}]}
+[[nodiscard]] json param_to_json(const GUIFile& file, const GUIParam& param);
+
+// [left, top, right, bottom]
+[[nodiscard]] json rect_to_json(const GUIRect& rect);
+[[nodiscard]] json quad_to_json(const GUIQuad& quad);
+
 // Header information and the number of entries of every table
 [[nodiscard]] json header_to_json(const GUIFile& file);
 
