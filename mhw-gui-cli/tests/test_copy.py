@@ -627,18 +627,21 @@ def one_render(cli, chunk, source_path, target_path, seed, output):
     try:
         part = copy(cli, source_path, [f'animation:{animation[0]}'], target_path, output)['parts'][0]
         check_validation(cli, chunk, output, source_path, target_path, 1)
+        sequences = source.sequences_of(source.animation_index(animation[0]))
+        motion = ['--sequence', rng.choice(sequences)[0], '--frame', rng.randrange(40)] if sequences else []
         images = []
-        for path, id_ in ((source_path, animation[0]), (output, part['id'])):
-            image = pathlib.Path(output).with_suffix(f'.{len(images)}.png')
-            code, out, err = run(cli, 'render', path, '--animation', id_, '--size', '640x360', '--fit', '--software', '--chunk', chunk, '-o', image, '--compact')
-            if code != 0:
-                raise Difference(f'render failed: {err.strip()}')
-            stats = json.loads(out)['stats']
-            stats['missingTextures'] = [m['path'] for m in stats['missingTextures']]  # (with their IDs)
-            images.append((image.read_bytes(), stats))
-        if images[0] != images[1]:
+        for options in ([], motion):  # at rest and in motion
+            for path, id_ in ((source_path, animation[0]), (output, part['id'])):
+                image = pathlib.Path(output).with_suffix(f'.{len(images)}.png')
+                code, out, err = run(cli, 'render', path, '--animation', id_, *options, '--size', '640x360', '--fit', '--software', '--chunk', chunk, '-o', image, '--compact')
+                if code != 0:
+                    raise Difference(f'render failed: {err.strip()}')
+                stats = json.loads(out)['stats']
+                stats['missingTextures'] = [m['path'] for m in stats['missingTextures']]  # (with their IDs)
+                images.append((image.read_bytes(), stats))
+        if images[0] != images[1] or images[2] != images[3]:
             raise Difference('the copy looks different')
-        return None, {'rendered': 1, 'renders with quads': int(images[0][1]['quads'] > 0)}
+        return None, {'rendered': 1, 'renders with quads': int(images[0][1]['quads'] > 0), 'renders that differ in motion': int(images[0][0] != images[2][0])}
     except Exception as e:
         return f'{type(e).__name__}: {e}\n    render of animation {animation[0]} of {source_path} in {target_path}', {}
 
