@@ -17,6 +17,8 @@
 //  - Every init param belongs to exactly one object, object sequence or instance, every param to exactly one object sequence,
 //    flow process or instance (the execution params), every key to exactly one param. ParentID of a param is the ID of the
 //    object (object sequences) or instance (flow processes, execution params) it animates.
+//  - Object.AnimateParamNum is the sum of ParamNum of the object's sequences, the Use flag of an init param of an object is set
+//    exactly if one of them overrides it (param or init param with the same name). All other init params have Use = 0.
 //  - The execution params are the last params of the file, one per instance (in no particular order) from
 //    header.instanceParamEntryStartIndex on. They have one key per PROCESS flow, Frame = flow ID, ascending.
 //  - header.instanceID / flowID are greater than every instance / flow ID (the next ID to hand out).
@@ -447,6 +449,37 @@ void GUIFile::update_animation_counts(u32 animation_index) {
     anim.AnimateParamNum = static_cast<u16>(animated);
 }
 
+void GUIFile::update_animated_params(u32 object_index) {
+    check_index(object_index, m_objects.size(), "object");
+
+    const auto anim = find_object_animation(object_index);
+    if (anim < 0) {
+        throw std::runtime_error("Object " + std::to_string(object_index) + " doesn't belong to an animation (corrupt file?)");
+    }
+
+    auto& object = m_objects[object_index];
+    std::set<std::string> overridden;
+    u32 count = 0;
+    for (u32 i = 0; i < m_animations[anim].SequenceNum; ++i) {
+        const auto& sequence = m_obj_sequences.at(object.ObjectSequenceIndex + i);
+        count += sequence.ParamNum;
+
+        for (const auto& param : get_params(sequence)) overridden.insert(param.Name);
+        for (const auto& param : get_init_params(sequence)) overridden.insert(param.Name);
+    }
+
+    if (count > MAX_OWNED) {
+        throw std::runtime_error("Object '" + object.Name + "' has too many animated params (255 in all sequences together)");
+    }
+
+    object.AnimateParamNum = static_cast<u8>(count);
+    for (auto& param : get_init_params(object)) {
+        param.Use = overridden.contains(param.Name);
+    }
+
+    update_animation_counts(static_cast<u32>(anim));
+}
+
 GUIObjectData GUIFile::extract_object(u32 object_index, bool children) const {
     check_index(object_index, m_objects.size(), "object");
 
@@ -633,6 +666,10 @@ GUIInsertResult GUIFile::insert_object_tree(u32 parent, s32 before, const GUIObj
 
     link(m_objects, position, static_cast<s32>(parent), before);
     update_animation_counts(static_cast<u32>(anim));
+    for (u32 i = 0; i < count; ++i) {
+        update_animated_params(position + i);
+    }
+
     update_indices();
     return result;
 }
@@ -738,6 +775,10 @@ GUIInsertResult GUIFile::insert_animation_tree(const GUIAnimationData& data) {
     }
 
     update_animation_counts(index);
+    for (u32 i = 0; i < m_animations[index].ObjectNum; ++i) {
+        update_animated_params(m_animations[index].RootObjectIndex + i);
+    }
+
     update_indices();
 
     return { index, { { data.Animation.ID, m_animations[index].ID } } };

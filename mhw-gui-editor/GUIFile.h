@@ -126,6 +126,11 @@ public:
 		return is_mhgu() ? m_header_mhgu.instExeParamOffset : static_cast<u32>(m_header.instanceParamEntryStartIndex);
 	}
 
+	// Sets what an object says about its object sequences: AnimateParamNum (sum of their ParamNum), the Use flag of its init params
+	// (set if one of them has a param or init param with that name) and the counts of its animation. insert_*_tree() does this on
+	// its own, call it after splice_params() / splice_init_params() on an object or its object sequences.
+	void update_animated_params(u32 object_index);
+
 	// Recounts ObjectNum / DrawableObjectNum / AnimateParamNum
 	void update_animation_counts(u32 animation_index);
 
