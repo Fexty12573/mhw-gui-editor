@@ -3,6 +3,7 @@
 #include "GUIFile.h"
 #include "GUIPlayback.h"
 #include "GUIPreviewLibrary.h"
+#include "GUIPreviewText.h"
 #include "Sampler.h"
 
 #include <imgui.h>
@@ -57,12 +58,15 @@ struct PreviewProjection {
 	ImVec2 ViewSize = { 1920, 1080 };
 
 	[[nodiscard]] ImVec2 project(const vector3& p) const;
+
+	// Size of a unit on the screen, without the transform of the object and perspective
+	[[nodiscard]] float get_pixels_per_unit() const;
 };
 
 // State handed down from an object to its children, and from an instance to its animation and its children
 struct PreviewContext {
 	PreviewTransform World = {};		// object -> view space
-	ImVec4 Tint = { 1, 1, 1, 1 };		// accumulated ColorScale
+	ImVec4 Tint = { 1, 1, 1, 1 };		// accumulated ColorScale, RGB is for linear colours
 	ImVec4 Ambient = { 0, 0, 0, 0 };	// accumulated AmbientColor, added after the tint
 	float Saturation = 0.0f;			// -1 .. 1, 0 = unchanged, 1 = grey
 	int Depth = 0;						// nesting depth, guards against corrupt (looping) object trees
@@ -74,15 +78,24 @@ struct PreviewContext {
 	ImVec2 ClipMax = { 0, 0 };
 };
 
+// What the shader of a cGUIObjMaterial needs besides the main texture, in the order of the shader in GUIPreview.cpp
+struct PreviewMaterial {
+	std::array<float, 40> Constants = {};
+	std::array<ID3D11ShaderResourceView*, 5> Textures = {};
+
+	auto operator<=>(const PreviewMaterial&) const = default;
+};
+
 // Pipeline state override for a run of preview draw calls. Instances are owned by the GUIPreviewRenderer and live as
 // long as it does, so ImDrawList callbacks can safely point at them. apply() / restore() are executed from ImDrawList callbacks.
 struct PreviewRenderState {
 	ID3D11DeviceContext* Context = nullptr;
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> Sampler;	// override, null = keep current
 	Microsoft::WRL::ComPtr<ID3D11BlendState> Blend;		// override, null = keep current
-	Microsoft::WRL::ComPtr<ID3D11PixelShader> Shader;	// override, null = keep current. For ambient colour, saturation and masks
+	Microsoft::WRL::ComPtr<ID3D11PixelShader> Shader;	// override, null = keep current. For colour control, masks and materials
 	Microsoft::WRL::ComPtr<ID3D11Buffer> Constants;		// of the shader
 	const Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>* Mask = nullptr; // the mask only exists once it was drawn
+	std::vector<ID3D11ShaderResourceView*> Textures;	// of materials, from slot 2 on
 
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> SavedSampler;
 	Microsoft::WRL::ComPtr<ID3D11BlendState> SavedBlend;
@@ -136,13 +149,28 @@ struct PreviewStats {
 		Bounds Area;								// of its own animation, without child instances
 	};
 
+	// A text object (cGUIObjMessage, cGUIObjSizeAdjustMessage, cGUIObjText)
+	struct Text {
+		const GUIFile* File = nullptr;
+		const GUIObject* Object = nullptr;
+		std::optional<u32> Instance;	// whose animation it is in, window mode only
+		std::string Shown;
+		bool IsPlaceholder = true;		// false if set_texts() has the text
+		s32 Font = 0;
+		ImVec2 FontSize = {};
+		ImVec4 Color = {};				// final colour, 0 .. 1
+		Bounds Area;					// of the letters
+	};
+
 	u32 ObjectsVisited = 0;
 	u32 Quads = 0;
 	std::map<ObjectType, u32> UnsupportedObjects;	// visible objects of a type the preview doesn't draw (yet)
 	std::map<std::string, u32> Approximations;		// things that are drawn, but not exactly like the game does
 	std::set<std::pair<const GUIFile*, u32>> MissingTextures; // GUITexture IDs used by drawn objects whose texture isn't loaded
 	std::set<std::string> MissingFiles;				// other .gui files that could not be loaded
+	std::map<std::string, u32> MissingAnimations;	// references to animations that their file doesn't have
 	std::vector<Instance> Instances;
+	std::vector<Text> Texts;
 
 	// Bounding box of everything that was drawn, in the coordinates of the draw list (screen space)
 	Bounds Area;
@@ -165,6 +193,12 @@ public:
 
 	// Animations of other files are only drawn with a library. It has to outlive the renderer.
 	void set_library(PreviewLibrary* library) { m_library = library; }
+
+	// Texts are only drawn with this, it has to outlive the renderer
+	void set_text(PreviewText* text) { m_text = text; }
+
+	// The game sets all texts at run time, the files don't have any. Text objects show what is in here for their name, or their name.
+	void set_texts(std::map<std::string, std::string> texts) { m_texts = std::move(texts); }
 
 	// The animation an instance plays (ResourceId == -1 and AnimationId set), null if it points somewhere else
 	[[nodiscard]] static const GUIAnimation* find_instance_animation(GUIFile& file, const GUIInstance& instance);
@@ -205,6 +239,9 @@ private:
 	void draw_object_chain(const Scope& scope, s32 first_object_index, const PreviewContext& parent_ctx, AnimationStack& anim_stack);
 	void draw_object(const Scope& scope, const GUIObject& obj, const PropertyList& props, const PreviewContext& parent_ctx, AnimationStack& anim_stack);
 
+	void draw_text(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const PreviewContext& ctx);
+	[[nodiscard]] const GUIFontFilter* find_font_filter(const GUIFile& file, u32 id);
+
 	void draw_instance_chain(s32 first_instance_index, const PreviewContext& parent_ctx, bool visible);
 	void draw_instance(u32 index, const PropertyList& props, const PreviewContext& parent_ctx, bool visible, bool copy);
 	void draw_button_list(u32 index, const PropertyList& props, const PreviewContext& ctx, bool visible);
@@ -219,7 +256,8 @@ private:
 	template<class F> [[nodiscard]] float measure(F&& draw);
 	void measure_sequence(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const AnimationPlayback& playback, float speed);
 
-	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx);
+	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx, const PreviewMaterial* material);
+	[[nodiscard]] ID3D11ShaderResourceView* get_color_texture(u32 color);
 	[[nodiscard]] PreviewMask& get_mask(int index);
 	void begin_mask(const PreviewContext& ctx, bool add);
 	void end_mask(const PreviewContext& ctx);
@@ -230,7 +268,8 @@ private:
 	struct RenderStateKey {
 		SamplerMode Sampler;
 		u32 Blend; // 0 = ImGui's default
-		std::array<float, 4> Color; // ambient colour, saturation
+		std::array<float, 8> Color; // the first constants of the shader
+		PreviewMaterial Material;
 		int Mask;
 
 		auto operator<=>(const RenderStateKey&) const = default;
@@ -240,10 +279,13 @@ private:
 	ID3D11Device* m_device;
 	ID3D11DeviceContext* m_context;
 	PreviewLibrary* m_library = nullptr;
+	PreviewText* m_text = nullptr;
+	std::map<std::string, std::string> m_texts;
 
 	ImDrawList* m_draw_list = nullptr;
 	PreviewStats m_stats;
 	PreviewStats::Bounds* m_instance_bounds = nullptr; // of the instance that is drawn right now
+	std::optional<u32> m_current_instance;
 	PreviewProjection m_projection;
 	PreviewTransform m_root_transform; // offset and zoom of 2D files
 
@@ -258,6 +300,7 @@ private:
 	float m_measured_size = 0.0f;	// largest distance from the origin, for 3D files
 
 	Microsoft::WRL::ComPtr<ID3D11PixelShader> m_shader;
+	std::map<u32, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> m_color_textures;
 	std::map<SamplerMode, std::unique_ptr<Sampler>> m_samplers;
 	std::map<RenderStateKey, std::unique_ptr<PreviewRenderState>> m_render_states;
 	std::vector<std::unique_ptr<PreviewMask>> m_masks; // by nesting level

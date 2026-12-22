@@ -214,6 +214,7 @@
     <ClCompile Include="GUIPlayback.cpp" />
     <ClCompile Include="GUIPreview.cpp" />
     <ClCompile Include="GUIPreviewLibrary.cpp" />
+    <ClCompile Include="GUIPreviewText.cpp" />
     <ClCompile Include="GUIResource.cpp" />
     <ClCompile Include="GUISequence.cpp" />
     <ClCompile Include="GUITexture.cpp" />
@@ -264,6 +265,7 @@
     <ClInclude Include="GUIPlayback.h" />
     <ClInclude Include="GUIPreview.h" />
     <ClInclude Include="GUIPreviewLibrary.h" />
+    <ClInclude Include="GUIPreviewText.h" />
     <ClInclude Include="GUIResource.h" />
     <ClInclude Include="GUISequence.h" />
     <ClInclude Include="GUITexture.h" />

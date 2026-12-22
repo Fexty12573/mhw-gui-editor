@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 
 namespace cli {
 
@@ -86,12 +87,23 @@ json stats_to_json(const PreviewStats& stats, const PreviewLibrary& library) {
         approximations[what] = count;
     }
 
+    json missing_animations = json::object();
+    for (const auto& [what, count] : stats.MissingAnimations) {
+        missing_animations[what] = count;
+    }
+
+    json missing_files = json::array();
+    for (const auto& path : stats.MissingFiles) {
+        missing_files.push_back({ { "path", path }, { "reason", library.get_error(path) } });
+    }
+
     return {
         { "objectsVisited", stats.ObjectsVisited },
         { "quads", stats.Quads },
         { "bounds", bounds_to_json(stats.Area) }, // of everything that was drawn, in image pixels (before clipping)
         { "missingTextures", std::move(missing) },
-        { "missingFiles", stats.MissingFiles },
+        { "missingFiles", std::move(missing_files) }, // other .gui files whose animations are used
+        { "missingAnimations", std::move(missing_animations) }, // references to animations that don't exist
         { "unsupportedObjects", std::move(unsupported) }, // visible, but the preview can't draw them yet
         { "approximations", std::move(approximations) }, // drawn, but not exactly like in the game
     };
@@ -105,6 +117,35 @@ float get_visible_part(const PreviewStats::Bounds& area, ImVec2 offset, u32 widt
         * overlap(area.Min.y + offset.y, area.Max.y + offset.y, static_cast<float>(height));
 
     return total > 0.0f ? visible / total : 1.0f;
+}
+
+json texts_to_json(const GUIFile& file, const PreviewStats& stats, const PreviewLibrary& library) {
+    json result = json::array();
+    for (const auto& text : stats.Texts) {
+        json entry = {
+            { "object", { { "index", text.Object->Index }, { "id", text.Object->ID }, { "name", text.Object->Name } } },
+        };
+
+        if (const auto path = library.find_gui_path(text.File)) {
+            entry["file"] = *path; // the object belongs to another .gui file
+        }
+
+        if (text.Instance) {
+            entry["instance"] = { { "index", *text.Instance }, { "name", file.instances()[*text.Instance].Name } };
+        }
+
+        const auto channel = [](float value) { return static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f)); };
+
+        entry["shown"] = text.Shown;
+        entry["source"] = text.IsPlaceholder ? "runtime" : "option"; // runtime = the game sets it, a placeholder is drawn
+        entry["font"] = { { "slot", text.Font }, { "path", PreviewText::get_slot_name(text.Font) } };
+        entry["fontSize"] = json::array({ float_to_json(text.FontSize.x), float_to_json(text.FontSize.y) });
+        entry["color"] = json::array({ channel(text.Color.x), channel(text.Color.y), channel(text.Color.z), channel(text.Color.w) });
+        entry["bounds"] = bounds_to_json(text.Area);
+        result.push_back(std::move(entry));
+    }
+
+    return result;
 }
 
 const char* get_sequence_name(const GUIFile& file, const GUIAnimation& animation, u32 id) {
@@ -193,6 +234,48 @@ u32 find_process_flow(const GUIFile& file, const std::string& id_or_name) {
     }
 
     return *named;
+}
+
+// "a, b, c", cut off after the first few
+std::string join(const std::vector<std::string>& names) {
+    constexpr size_t MAX_NAMES = 12;
+
+    std::string result;
+    for (size_t i = 0; i < std::min(names.size(), MAX_NAMES); ++i) {
+        result += (i == 0 ? "" : ", ") + names[i];
+    }
+
+    return names.size() > MAX_NAMES ? result + ", ..." : result;
+}
+
+std::string list_animations(const GUIFile& file) {
+    std::vector<std::string> names;
+    for (const auto& animation : file.animations()) {
+        names.push_back(animation.Name);
+    }
+
+    return join(names);
+}
+
+// The other states of a window that shows nothing
+std::string list_states(const GUIFile& file, const PreviewStats& stats) {
+    std::vector<std::string> flows, sequences;
+    for (const auto& flow : file.flows()) {
+        if (flow.Type == FlowType::PROCESS) {
+            flows.push_back(flow.Name);
+        }
+    }
+
+    for (const auto& info : stats.Instances) {
+        for (u32 i = 0; info.File == &file && i < info.Animation->SequenceNum; ++i) {
+            const auto& sequence = file.sequences()[info.Animation->SequenceIndex + i];
+            if (sequence.ID != info.SequenceId) {
+                sequences.push_back(file.instances()[info.Index].Name + "=" + sequence.Name);
+            }
+        }
+    }
+
+    return "flows " + join(flows) + "; sequences " + (sequences.empty() ? "none" : join(sequences));
 }
 
 PreviewWindowOptions get_window_options(const argparse::ArgumentParser& command, GUIFile& file) {
@@ -364,14 +447,36 @@ int run_render(const argparse::ArgumentParser& command) {
             " textures could not be loaded, their objects are drawn as red outlines. Check --chunk / --native / Config.toml.");
     }
 
-    PreviewLibrary library(settings, gfx.get_device(), gfx.get_context());
+    PreviewLibrary library(settings, [](const auto& path) { return load_gui_file(path); }, gfx.get_device(), gfx.get_context());
     GUIPreviewRenderer renderer(*file, gfx.get_device(), gfx.get_context());
     renderer.set_library(&library);
+
+    PreviewText text(library, gfx.get_device(), gfx.get_context());
+    if (!command.get<bool>("--no-text")) {
+        renderer.set_text(&text);
+    }
+
+    std::map<std::string, std::string> texts;
+    for (const auto& assignment : command.get<std::vector<std::string>>("--text")) {
+        const auto separator = assignment.find('=');
+        if (separator == std::string::npos) {
+            throw std::runtime_error("--text needs OBJECT=TEXT (got '" + assignment + "')");
+        }
+
+        auto value = assignment.substr(separator + 1);
+        for (size_t i = 0; (i = value.find("\\n", i)) != std::string::npos; ++i) {
+            value.replace(i, 2, "\n");
+        }
+
+        texts[assignment.substr(0, separator)] = std::move(value);
+    }
+
+    renderer.set_texts(texts);
 
     const auto output = std::filesystem::path(command.get<std::string>("--output"));
 
     json renders = json::array();
-    for (const auto& target : targets) {
+    for (auto target : targets) {
         const auto draw = [&](ImVec2 draw_offset, float draw_scale) {
             return gfx.render(clear_color, [&](ImDrawList* draw_list) {
                 if (checker) {
@@ -388,6 +493,20 @@ int run_render(const argparse::ArgumentParser& command) {
                 }
             });
         };
+
+        // Some files are only collections of animations for others, their window is empty. Unless it was asked for, the first animation
+        // says more about such a file.
+        const bool is_default = window && !command.get<bool>("--window") && !target.Instance && window_options.Flows.empty()
+            && window_options.Sequences.empty() && window_options.FixFrames.empty() && !frame;
+
+        if (is_default && !file->animations().empty()) {
+            (void)draw(offset, scale);
+            if (renderer.get_stats().Instances.empty()) {
+                target.Animation = &file->animations().front();
+                warnings.push_back("No instance of this window plays an animation, so the first animation was rendered. Use --window for the "
+                    "(empty) window or --animation for the others: " + list_animations(*file));
+            }
+        }
 
         ImVec2 final_offset = offset;
         float final_scale = scale;
@@ -466,6 +585,21 @@ int run_render(const argparse::ArgumentParser& command) {
             entry["frame"] = float_to_json(renderer.get_frame());
         }
 
+        entry["texts"] = texts_to_json(*file, renderer.get_stats(), library);
+
+        for (const auto& [name, value] : texts) {
+            if (std::ranges::none_of(renderer.get_stats().Texts, [&](const auto& t) { return t.Object->Name == name; })) {
+                warnings.push_back("--text " + name + ": no text object with this name was drawn");
+            }
+        }
+
+        if (renderer.get_stats().Quads == 0) {
+            warnings.push_back(target.Animation
+                ? "Animation '" + target.Animation->Name + "' shows nothing in this state. Try --sequence (see the info command)."
+                : "The window shows nothing in this state, the game changes it when it is needed. Try --frame, --flow or --sequence: "
+                    + list_states(*file, renderer.get_stats()));
+        }
+
         entry["stats"] = stats_to_json(renderer.get_stats(), library);
 
         if (fitted) {
@@ -530,6 +664,9 @@ Command make_render_command() {
     parser->add_argument("--frame").metavar("N").help("Frame of the (last) flow / the sequence. Without it the state after everything that ends has ended").scan<'g', double>();
     parser->add_argument("--fix-frame").metavar("INSTANCE=N").help("Window: frame of the objects the game moves itself (FixFrame), e.g. how full a gauge is. "
         "Scroll bars and gauges are full by default, others are at frame 0. Can be repeated").append().default_value(std::vector<std::string>{});
+    parser->add_argument("--text").metavar("OBJECT=TEXT").help("Text of the message objects with this name (\\n = new line). The files have no texts, "
+        "without this the name of the object is drawn. Can be repeated").append().default_value(std::vector<std::string>{});
+    parser->add_argument("--no-text").help("Don't draw texts").flag();
     parser->add_argument("--details").help("Window: list the instances that were drawn").flag();
     parser->add_argument("--size").metavar("WxH").help("Image size, defaults to the view size of the file (usually 1920x1080)");
     parser->add_argument("--offset").metavar("X,Y").help("Moves the animation inside the view (the editor's Offset X / Y sliders)").default_value(std::string("0,0"));

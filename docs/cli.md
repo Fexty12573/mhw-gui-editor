@@ -10,7 +10,7 @@ mhw-gui-cli <command> [options]      (mhw-gui-cli <command> --help for the optio
 info       summary of a file: header, animations, instances (and the animation each plays), textures, resources
 tree       object tree of the animations, one line per object
 dump       everything as JSON, objects with their init params, object sequences with their key frames
-render     renders the preview of an animation to a PNG (no window, GPU or WARP)
+render     renders the window (or single animations) to a PNG (no window on the screen, GPU or WARP)
 set        changes params, names, lengths, paths, keys, texture set quads, ... of the entries of a file and saves it
 animate    creates, replaces or removes the key frames of a param in a sequence or flow
 sequence   adds a sequence to an animation or removes one
@@ -32,7 +32,7 @@ msbuild mhw-gui-editor.sln -p:Configuration=Release -p:Platform=x64 -m:1
 -> x64/Release/mhw-gui-cli.exe   (next to MHW-GUIEditor.exe, and tegra_swizzle.dll which it needs)
 ```
 (`-m:1` because two projects installing from the manifest at the same time can trip over each other. Never run two builds at
-once, see "Building" in `mhw-gui-preview-notes.md`. Building just `mhw-gui-cli/mhw-gui-cli.vcxproj` puts the exe in
+once. Building just `mhw-gui-cli/mhw-gui-cli.vcxproj` puts the exe in
 `mhw-gui-cli/x64/<Configuration>/` instead.)
 
 ## Conventions
@@ -43,7 +43,7 @@ once, see "Building" in `mhw-gui-preview-notes.md`. Building just `mhw-gui-cli/m
   Give the directories with `--native` / `--chunk` or put them in `./Config.toml` (`--config` for another file). The CLI only
   reads the settings, it never creates a `Config.toml`. In this repository `--chunk corpus` is what you want.
 - Indices (`object:12`) are positions in the file's tables, the same numbers `tree` and `dump` print.
-- Numbers are the values stored in the file: colors are 0-255 (the editor keeps them as 0-1 internally), references like
+- Numbers are the values stored in the file: colors are 0-255 (the editor keeps them as 0-1 internally; `ColorScale` is a factor, 1 = unchanged), references like
   `Texture` are signed so that "none" is `-1`. Enum params carry an `"enum"` name next to the number (`BlendState` 3 = `Add`,
   `ControlPoint` 5 = `CC`).
 - `"use": false` on an init param is the `Use` flag of the file format being clear. The engine applies the value anyway when the
@@ -53,7 +53,8 @@ once, see "Building" in `mhw-gui-preview-notes.md`. Building just `mhw-gui-cli/m
 ```
 mhw-gui-cli info   corpus/ui/title/title.gui --chunk corpus          # which instances / animations / textures
 mhw-gui-cli tree   corpus/ui/title/title.gui --animation title       # [1] cGUIObjNull "null_title_00" pos=(3,-100) scl=(0.5,0.5) ...
-mhw-gui-cli render corpus/ui/title/title.gui --instance a_title --chunk corpus --fit -o title.png
+mhw-gui-cli render corpus/ui/title/title.gui --chunk corpus -o window.png      # the whole window
+mhw-gui-cli render corpus/ui/title/title.gui --instance a_title --chunk corpus --fit -o title.png  # one animation of it
 mhw-gui-cli set    corpus/ui/title/title.gui object:1.PosX=-400 object:1.SclX=0.35 -o title_mod.gui
 mhw-gui-cli render title_mod.gui --instance a_title --chunk corpus --fit -o title_mod.png   # look at the difference
 mhw-gui-cli roundtrip title_mod.gui                                  # did saving keep everything?
@@ -62,23 +63,76 @@ mhw-gui-cli validate title_mod.gui --chunk corpus                    # is the fi
 
 ## render
 ```
-render <file> -o out.png [--instance INDEX|NAME | --animation ID|NAME | --all] [--size WxH] [--offset X,Y] [--scale S] [--fit]
+render <file> -o out.png [window options | animation options] [--text OBJECT=TEXT]... [--no-text]
+                         [--size WxH] [--offset X,Y] [--scale S] [--fit]
                          [--background #RRGGBB|#RRGGBBAA|transparent|checker] [--software]
+
+window (default):  [--flow ID|NAME[,...]] [--frame N] [--sequence INSTANCE=SEQUENCE]... [--fix-frame INSTANCE=N]...
+                   [--window --instance INDEX|NAME] [--details]
+animation:         --instance INDEX|NAME | --animation ID|NAME | --all    [--sequence ID|NAME [--frame N]]
 ```
-- Without `--instance` / `--animation` the start instance is drawn (or, if it doesn't play an animation, the first instance
-  that does). `--all` draws every instance that plays an animation of the file into `<output>/<index>_<name>.png`.
-- The image is the view size of the file (usually 1920x1080) unless `--size` says otherwise. Animations are drawn around the
-  view origin (top left), so a lot of them are mostly off screen: `--fit` centers the drawing (and shrinks it if it is bigger
-  than the image), `--offset` / `--scale` do it by hand (the editor's Offset X / Y sliders).
-- Use `--background checker` or `transparent` to tell transparent pixels from black ones.
-- The JSON result says what happened: `stats.quads` drawn, `stats.bounds` of the drawing, `stats.missingTextures` (drawn as red
-  outlines), `stats.unsupportedObjects` (visible objects of a type the preview can't draw yet, with counts), `warnings`.
-  **Check it before trusting a picture**: an empty-looking image with `unsupportedObjects: {cGUIObjText: 12}` is not a bug in
-  the file.
-- Only MHW files. The picture is the animation in its *rest state*: the init params of the objects, no key frames, no
-  instance placement. What is not drawn (yet) is listed in `mhw-gui-preview-notes.md` (text, effects, masks, animations of other
-  files, ...). White rectangles are usually such masks.
+```
+mhw-gui-cli render F:/MHW/chunk/ui/quest/quest_select.gui --chunk F:/MHW/chunk -o quest.png --text "msg_title=Quest Board"
+mhw-gui-cli render F:/MHW/chunk/ui/common/moneyWindow.gui --chunk F:/MHW/chunk -o in.png --flow in --frame 5 --details
+```
+
+### Windows
+- Without options the **whole window** is drawn: all instances at their positions, including animations of other `.gui` files, in the
+  state it has when its `main` flow has settled. `flows` and `frame` of the result say which state that is.
+- `--flow` shows another flow (played after the one that leads to it, `in` before `main`), `--flow in,main,out` exactly these. `--frame`
+  is a frame of the last flow. `info` lists the flows and sequences.
+- `--sequence INSTANCE=SEQUENCE` sets the sequence of an instance, e.g. `cursor=FOCUS`: a lot of states are set by the game's code.
+- `--fix-frame INSTANCE=N` is the fill level of gauges, scroll bars and the like. ScrollBar and Gauge are full by default.
+- `--window --instance NAME` draws only this instance and its children, where they are in the window.
+- `--details` adds `instances`: what was drawn, with animation, sequence, frame and `bounds` in the image. Useful to find out what the
+  thing at some position is.
+- Many windows (dialogs, menus) are built around the origin and placed by the game. If most of one would be outside of the image, its
+  origin is moved to the middle (`"centered": true`), unless `--offset` or `--fit` is given.
+- Files that are only collections of animations have an empty window: the first animation is drawn instead, with a warning.
+
+### Animations
+`--instance` / `--animation` / `--all` draw single animations, without the position of an instance. `--all` draws every instance that
+plays an animation of the file into `<output>/<index>_<name>.png`. Without `--sequence` it is the *rest state*: the init params only, no key
+frames. Animations are drawn around the view origin (top left), so a lot of them are mostly off screen: `--fit` centers the drawing (and
+shrinks it if it is bigger than the image), `--offset` / `--scale` do it by hand.
+
+### Texts
+The files don't contain any texts, the game sets them by the name of the object. The preview draws the name (without `msg_`) with the
+font, size, color and border of the object, or what `--text OBJECT=TEXT` says (`\n` = new line, for all objects with this name). Fonts
+are read from the chunk directory, without them texts are listed in `unsupportedObjects`. `--no-text` leaves them out.
+
+`texts` of the result has every text object that was drawn: `shown`, `source` (`runtime` = placeholder, the game sets the text; `option` =
+from `--text`), `font`, `fontSize`, `color`, `bounds`.
+
+### Result
+**Check it before trusting a picture**, everything that isn't drawn like in the game is in there:
+
+| | |
+|---|---|
+| `mode`, `view` | `window` or `animation`; `2d`, `3d` (camera of the quest counter) or `3d-pixels` |
+| `stats.quads`, `stats.bounds` | how much was drawn, and where in the image |
+| `stats.missingTextures` | id and path (`file` if it belongs to another `.gui` file), drawn as red outlines |
+| `stats.missingFiles` | other `.gui` files that couldn't be used, with the `reason` (not found, damaged, broken indices) |
+| `stats.missingAnimations` | references to animations that don't exist |
+| `stats.unsupportedObjects` | visible objects that aren't drawn, by type (cGUIObjEffect: particles) |
+| `stats.approximations` | drawn, but not quite like in the game (e.g. materials that are lit by the scene) |
+| `warnings` | textures that aren't loaded, empty windows (with the flows and sequences to try), `--text` names that nothing has |
+
+An empty-looking image with `unsupportedObjects: {cGUIObjEffect: 12}` is not a bug in the file.
+
+### Limits
+- The code of the game decides a lot that isn't in the file: which of several alternatives is visible, texts, icons, how many list
+  entries there are. **A window can show things that the game never shows together**, e.g. the World and the Iceborne logo of `title.gui` on
+  top of each other. Use `--window --instance` to look at one of them.
+- Not drawn: particles. Approximated: materials with a GBuffer shader (no light), a few blend states, size adjusted texts. Transparent
+  things are blended in sRGB instead of linear space, so they can be a little darker or lighter.
+- The camera of 3D files is that of the quest counter, other 3D windows can be a bit off.
+- Only MHW files, MHGU files are refused.
+- Use `--background checker` or `transparent` to tell transparent pixels from black ones. `--size` is the size of the image, the default
+  is the view size of the file (usually 1920x1080).
 - The GPU is used if there is one, `--software` (or no GPU) selects the WARP rasterizer.
+
+Where these rules come from: [mhw-gui-preview-notes.md](mhw-gui-preview-notes.md).
 
 ## set
 ```
@@ -516,8 +570,13 @@ The checks, with how often they strike in the 303 files of the game (`--chunk` g
 - What the commands above build on: `GUIFileEdit.cpp` (extract / insert / erase whole trees), `Structure.cpp` (names, IDs, dangling
   references, dependent params) and the generated `GUIParamTemplatesData.cpp`. `python mhw-gui-editor/data/generate_param_templates.py
   <chunk>` regenerates it and checks the rules against all files.
-- Tests: `python mhw-gui-cli/tests/test_structure.py --cli <exe> --chunk <chunk>` (`--files 0` for all files of the game), `test_copy.py`
-  (same arguments, `--count` / `--renders` / `--seed` for more random copies).
+- `GUIPlayback.cpp` evaluates flows, sequences and key frames, `GUIPreviewLibrary.cpp` loads the other `.gui` files,
+  `GUIPreviewText.cpp` the fonts.
+- Which values are references to other entries is known to `ReferenceScan` (read only, whole files: `validate`, `add`, `clone`, `delete`) and
+  `References` (writable, also for extracted parts: `copy`). A new kind of reference has to be added to both.
+- Tests: `python mhw-gui-cli/tests/test_structure.py --cli <exe> --chunk <chunk>`, the same for `test_edit.py`, `test_copy.py`,
+  `test_render.py` and `test_validate.py`. `--files 0` takes all files of the game (structure, edit, render), `--count` / `--renders` / `--seed`
+  more random copies (copy).
 - `validate`: `ValidateLayout.cpp` checks the raw bytes before anything is parsed, `Validate.cpp` the content of a loaded `GUIFile`
   (`check_content()`, also usable after an edit in memory) and has the table of all checks. `ReferenceScan.cpp` knows what refers to
   what by ID, `ParamSchema.cpp` types and enum ranges by param name. `tests/test_validate.py` breaks a real file for every check.
