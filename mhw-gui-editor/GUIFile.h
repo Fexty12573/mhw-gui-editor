@@ -106,7 +106,8 @@ public:
 	GUIInsertResult insert_object_tree(u32 parent, s32 before, const GUIObjectData& data);
 	GUIInsertResult insert_animation_tree(const GUIAnimationData& data);
 	// parent -1 = next to the root instance. Flows of the data that don't exist in this file are skipped, for flows that the
-	// data doesn't know the execution param is true.
+	// data doesn't know the execution param is the one of the parent (true without a parent). It is always true for flows that
+	// animate the instance.
 	GUIInsertResult insert_instance_tree(s32 parent, s32 before, const GUIInstanceData& data);
 
 	// These remove everything below as well. The root object of an animation can only be removed with the animation.
@@ -128,6 +129,10 @@ public:
 
 	// 3D files (header.attr & 2): objects have RotationX / Y / Z instead of Rotation, vertices have Y pointing up
 	[[nodiscard]] bool is_3d() const { return (m_attr & 2) != 0; }
+
+	// Sets TotalFrameCount of the flow processes to the last key frame of their params. insert_instance_tree() / erase_instance_tree()
+	// do it on their own, call it after splice_params() / set_keys() on a flow process.
+	void update_flow_frame_counts();
 
 	// Position of the animation an object belongs to, -1 if there is none
 	[[nodiscard]] s32 find_object_animation(u32 object_index) const;
