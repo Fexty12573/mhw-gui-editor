@@ -13,7 +13,7 @@ dump       everything as JSON, objects with their init params, object sequences 
 render     renders the preview of an animation to a PNG (no window, GPU or WARP)
 set        changes init params of objects / instances / object sequences and saves the file
 copy       puts an object / animation / instance of one file into another one, with everything it refers to
-
+new        creates a file with the least that a file needs
 add        adds an object, animation, instance, texture, resource, general resource or flow
 clone      duplicates an object, animation or instance with everything that belongs to it
 delete     deletes the same kinds of things that add adds
