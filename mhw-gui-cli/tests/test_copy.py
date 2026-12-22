@@ -715,6 +715,7 @@ def main():
     parser.add_argument('--renders', type=int, default=40, help='animations that are rendered in both files')
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
+    args.cli = str(pathlib.Path(args.cli).resolve())
 
     with tempfile.TemporaryDirectory() as temporary:
         out = pathlib.Path(args.out or temporary).resolve()
