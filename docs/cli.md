@@ -334,6 +334,8 @@ mhw-gui-cli add w.gui instance --type cGUIInstAnimation --name window --animatio
 mhw-gui-cli clone w.gui object:2 --name bar2 --in-place PosY=40                 # {"index": 3, "id": 4, ...}
 mhw-gui-cli validate w.gui --chunk corpus && mhw-gui-cli render w.gui --chunk corpus -o w.png
 ```
+What the file can't do on its own in the game: the window stays invisible until the game's code (or a plugin) starts one of its flows
+(`uGUI::getFlowFromName`, `uGUI::setFlow`), and message objects are empty until code sets their text. `render` shows both anyway.
 
 ### new
 `new -o out.gui [--size WxH] [--animation NAME] [--flows NAMES] [--3d]`. The flows `Start`, `End` and the PROCESS flows of `--flows`
