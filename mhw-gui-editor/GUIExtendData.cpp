@@ -3,6 +3,38 @@
 #include "GUIVertex.h"
 
 
+std::vector<GUIRect> GUIExtendData::get_quad_rects() const {
+    std::vector<f32> numbers = { TextureSet.Data[0], TextureSet.Data[1] };
+    for (const auto& uv : UVs) {
+        numbers.insert(numbers.end(), { uv.x, uv.y, uv.w, uv.h });
+    }
+
+    std::vector<GUIRect> rects(UVs.size());
+    for (size_t i = 0; i < rects.size(); ++i) {
+        rects[i] = { numbers[i * 4], numbers[i * 4 + 1], numbers[i * 4 + 2], numbers[i * 4 + 3] };
+    }
+
+    return rects;
+}
+
+void GUIExtendData::set_quad_rects(const std::vector<GUIRect>& rects) {
+    std::vector<f32> numbers;
+    for (const auto& rect : rects) {
+        numbers.insert(numbers.end(), { rect.Left, rect.Top, rect.Right, rect.Bottom });
+    }
+
+    numbers.insert(numbers.end(), { 0.0f, 0.0f });
+
+    TextureSet.DataNum = static_cast<u32>(rects.size());
+    TextureSet.Data[0] = numbers[0];
+    TextureSet.Data[1] = numbers[1];
+
+    UVs.resize(rects.size());
+    for (size_t i = 0; i < rects.size(); ++i) {
+        UVs[i] = { numbers[i * 4 + 2], numbers[i * 4 + 3], numbers[i * 4 + 4], numbers[i * 4 + 5] };
+    }
+}
+
 GUIExtendData GUIExtendData::read(BinaryReader& reader, ObjectType type, s64 offset, const GUIHeader& header) {
     if (offset == -1) {
         return {};

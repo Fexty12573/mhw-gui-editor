@@ -30,7 +30,7 @@ struct GUIKey {
 
 		u32 Full;
 	} Data;
-	u32 CurveOffset;
+	u32 CurveOffset;	// 0 = no curve. Only tells whether Curve is there, writing the file calculates the real offset
     hermitecurve Curve;
 
 	u32 Index;
