@@ -416,9 +416,21 @@ u32 Copier::map_entry(ReferenceKind kind, u32 id, IdMap& ids, const std::vector<
         return ids[id] = match->ID;
     }
 
-    to.push_back(entry);
-    to.back().ID = pick_id(used, id);
-    m_created.push_back(info(to.back()));
+    auto copy = entry;
+    copy.ID = pick_id(used, id);
+    if constexpr (requires { copy.Name; }) {
+        copy.Name = unique_name(names_of(to), entry.Name);
+    }
+
+    to.push_back(std::move(copy));
+    auto created = info(to.back());
+    if constexpr (requires { entry.Name; }) {
+        if (to.back().Name != entry.Name) {
+            created["oldName"] = entry.Name;
+        }
+    }
+
+    m_created.push_back(std::move(created));
     return ids[id] = to.back().ID;
 }
 
@@ -1096,10 +1108,23 @@ void Copier::link_instances() {
                 continue;
             }
 
-            const auto taken = find_id(m_target.instances(), id);
-            m_dangling.emplace(reference.Kind, id);
-            warn(owner + " is instance " + std::to_string(id) + " '" + instance.Name + "', which wasn't copied and has no counterpart. The value is kept, in the target " +
-                (taken < 0 ? "there is no instance with that ID" : "it is instance '" + m_target.instances()[taken].Name + "'"));
+            // The ID is nobody's in the target, or that of an instance that has nothing to do with it
+            reference.set(NONE);
+            warn(owner + " is instance " + std::to_string(id) + " '" + instance.Name + "', which wasn't copied and has no counterpart in the target. It is set to -1 (none)");
+        }
+
+        if (m_options.SameFile) {
+            continue;
+        }
+
+        // Objects of the animation that another instance plays (MsgNumObjID). An instance that was found by name can play a different one
+        for (const auto& reference : instance_references(m_target, index)) {
+            if (reference.Kind == ReferenceKind::Object && reference.InstanceId != -1 && resolve(m_target, reference).State == ReferenceState::Missing &&
+                !std::ranges::any_of(m_instances, [&](const auto& ids) { return ids.second == static_cast<u32>(reference.InstanceId); })) {
+                warn("instance '" + m_target.instances()[index].Name + "': " + reference.Where + " is object " + std::to_string(reference.id()) +
+                    ", which the animation of instance " + std::to_string(reference.InstanceId) + " doesn't have in the target. It is set to -1 (none)");
+                reference.set(NONE);
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ usage: python test_copy.py --cli <mhw-gui-cli.exe> --chunk <chunk dir> [--out DI
 
 Copies random parts between random files and compares the written file with the source file. Both are read by the small parser below
 and not by the tool, so that something its reader loses doesn't go unnoticed. IDs aren't compared, what they refer to is.
+`validate` must not find anything in the written files that it doesn't find in the source or the target.
 Plain Python 3. Exit code 1 if something is wrong.
 """
 import argparse
@@ -25,6 +26,8 @@ INT, FLOAT, BOOL, VECTOR, STRING, TEXTURE, ANIMATION, GUIRESOURCE, FONT_FILTER, 
 CHILD_ANIMATION_ROOT, TEXTURE_SET, ROOT = 663214884, 1332881660, 473969240
 FONT_FILTER_SIZES = {0: 8, 1670580032: 64, 1998668322: 16, 1844685598: 20, 1601192516: 20}
 INSTANCE_PARAM = re.compile(r'(CursorInstID|GridInstID\[\d+\]|MsgInstID|NextArrowInstID|PrevArrowInstID|SyncCursorID|SyncListID)$')
+
+MESSAGE_OBJECT_PARAMS = ('MsgNumObjID', 'MsgMaxNumObjID')  # of the animation that the instance MsgInstID plays
 
 Param = collections.namedtuple('Param', 'type parent name keys')  # keys: [(frame, mode, curve, value)]
 
@@ -299,7 +302,7 @@ class Comparison:
         self.equal(what + ' type', (x[1], x[6]), (y[1], y[6]))
         params = {p[2]: p[3] for p in s.init_params[x[7]:x[7] + x[4]]}
         resource = params.get('ResourceId', NONE)
-        self.init_params(what, x[7], x[4], y[7], y[4], resource, skip=INSTANCE_PARAM.match)
+        self.init_params(what, x[7], x[4], y[7], y[4], resource, skip=lambda name: INSTANCE_PARAM.match(name) or name in MESSAGE_OBJECT_PARAMS)
         for p, q in zip(s.init_params[x[7]:x[7] + x[4]], t.init_params[y[7]:y[7] + y[4]]):
             if INSTANCE_PARAM.match(p[2]) and p[3] != NONE:
                 self.references['instances'] += 1
@@ -309,6 +312,11 @@ class Comparison:
                     unresolved.append((what, p[2], p[3], q[3]))
             elif INSTANCE_PARAM.match(p[2]):
                 self.equal(f'{what} {p[2]}', NONE, q[3])
+            elif p[2] in MESSAGE_OBJECT_PARAMS and p[3] != q[3]:
+                # The instance with the name of the old one plays something else
+                if params['MsgInstID'] in ids:
+                    raise Difference(f'{what} {p[2]}: {p[3]} became {q[3]}')
+                unresolved.append((what, p[2], p[3], q[3]))
 
         runs, old_runs = t.execution(b), s.execution(a)
         params, old_params = t.flow_params(b), s.flow_params(a)
@@ -341,7 +349,7 @@ def check_file(g):
     check(all(i[0] < g.next_instance_id for i in g.instances), 'header.instanceID')
     check(all(f[0] < g.next_flow_id for f in g.flows), 'header.flowID')
     check(g.start_instance == NONE if not g.instances else g.start_instance < len(g.instances), 'startInstanceIndex')
-    for rows, column, what in ((g.animations, 6, 'animation'), (g.instances, 5, 'instance')):
+    for rows, column, what in ((g.animations, 6, 'animation'), (g.instances, 5, 'instance'), (g.textures, 2, 'texture')):
         check(len({r[column] for r in rows}) == len(rows), f'{what} names are not unique')
 
     unsorted = sum(ids != sorted(ids) for ids in ([s[0] for s in g.sequences_of(i)] for i in range(len(g.animations))))
@@ -410,6 +418,31 @@ def copy(cli, source, parts, target, output, *options):
     return json.loads(out)
 
 
+VALIDATION = {}  # path -> number of problems per code and severity, in every process
+
+
+def set_validation(results):
+    VALIDATION.update(results)
+
+
+def validate(cli, chunk, *paths):
+    code, out, err = run(cli, 'validate', *paths, '--chunk', chunk, '--limit', 0, '--compact')
+    if code not in (0, 4):
+        raise Difference(f'validate failed with {code}: {err.strip()}')
+    return {str(pathlib.Path(f['file'])): f for f in json.loads(out)['files']}
+
+
+def check_validation(cli, chunk, output, source, target, copies):
+    """Everything validate finds has to be in the target or come from the source, every part has it once at most"""
+    result = validate(cli, chunk, output)[str(pathlib.Path(output))]
+    severities = {p['code']: p for p in result['problems'] if p['severity'] != 'info'}
+    for code, problem in severities.items():
+        allowed = VALIDATION[target]['codes'].get(code, 0) + copies * VALIDATION[source]['codes'].get(code, 0)
+        if problem['severity'] == 'error' or result['codes'][code] > allowed:
+            found = [p for p in result['problems'] if p['code'] == code]
+            raise Difference(f"validate: {result['codes'][code]} x {code}, expected at most {allowed}: {found[-1]['place']}: {found[-1]['message']}")
+
+
 def check_unchanged(before, after, inserted_into=None):
     """The target still has everything it had. `inserted_into`: names of animations that got new objects (compared by the caller)"""
     c = Comparison(before, after)
@@ -459,7 +492,7 @@ def compare_part(source, target, part, before, index, parent, unresolved, compar
     comparison_references.update(c.references)
 
 
-def one_copy(cli, source_path, target_path, seed, output):
+def one_copy(cli, chunk, source_path, target_path, seed, output):
     rng = random.Random(seed)
     source, before = load(source_path), load(target_path)
     kinds = [k for k, ok in (('animation', source.animations), ('object', len(source.objects) > len(source.animations) and before.animations),
@@ -548,13 +581,15 @@ def one_copy(cli, source_path, target_path, seed, output):
             if source_path == target_path:
                 expected = old
             else:
-                other = source.by_id('instances', old)
+                other = source.by_id('instances', old) if name not in MESSAGE_OBJECT_PARAMS else None
                 match = [i[0] for i in after.instances if other and (i[5], i[6]) == (other[5], other[6])]
-                expected = match[0] if match else old
+                expected = match[0] if match else NONE
                 if not match and not any(name in w and str(old) in w for w in result['warnings']):
                     raise Difference(f'{what} {name}: no warning')
             if new != expected:
                 raise Difference(f'{what} {name}: {old} became {new} instead of {expected}')
+
+        check_validation(cli, chunk, output, source_path, target_path, len(parts))
 
         # Again: everything that came along is there already
         if kind != 'object' or '--parent' in options:
@@ -567,6 +602,7 @@ def one_copy(cli, source_path, target_path, seed, output):
                     raise Difference(f'the second copy added {name}')
             for problem in check_file(twice):
                 raise Difference('second copy: ' + problem)
+            check_validation(cli, chunk, output, source_path, target_path, 2 * len(parts))
 
         code, out, err = run(cli, 'roundtrip', output, '--compact')
         if code != 0:
@@ -576,6 +612,8 @@ def one_copy(cli, source_path, target_path, seed, output):
 
     references[kind + ' parts'] += len(parts)
     references['warnings'] += len(result['warnings'])
+    references['renamed textures'] += sum(c['kind'] == 'texture' and 'oldName' in c for c in result['created'])
+    references['references set to none'] += sum('set to -1' in w for w in result['warnings'])
     return None, references
 
 
@@ -588,6 +626,7 @@ def one_render(cli, chunk, source_path, target_path, seed, output):
     animation = rng.choice(source.animations)
     try:
         part = copy(cli, source_path, [f'animation:{animation[0]}'], target_path, output)['parts'][0]
+        check_validation(cli, chunk, output, source_path, target_path, 1)
         images = []
         for path, id_ in ((source_path, animation[0]), (output, part['id'])):
             image = pathlib.Path(output).with_suffix(f'.{len(images)}.png')
@@ -711,6 +750,47 @@ def special_cases(cli, chunk, out):
     for sequence in result['parts'][1]['sequences']['added']:
         old = source.object_sequences[source.objects[80][8] + old_names.index(sequence['name'])]
         check(h.object_sequences[h.objects[first['index']][8] + names.index(sequence['name'])][0] == old[0], 'flag in the sequence of another part')
+
+    def errors():
+        return validate(cli, chunk, output)[str(output)]['errors']
+
+    # Another texture has the name already
+    result = copy(cli, ui / 'barter/barter_get.gui', ['animation:1'], ui / 'common/buySellWindow.gui', output)
+    renamed = [c for c in result['created'] if c['kind'] == 'texture' and c.get('oldName') == 'icon']
+    names = [x[2] for x in Gui(output).textures]
+    check(len(renamed) == 1 and len(set(names)) == len(names) and errors() == 0, 'a texture with a name that is taken')
+
+    def instance_params(g, i):
+        x = g.instances[i]
+        return {p[2]: p[3] for p in g.init_params[x[7]:x[7] + x[4]]}
+
+    # Instances that aren't copied and that the target doesn't have
+    result = copy(cli, ui / 'chara_make/chara_make.gui', ['instance:26'], condition, output)
+    params = instance_params(Gui(output), result['parts'][0]['index'])
+    check(params['PrevArrowInstID'] == params['NextArrowInstID'] == NONE and errors() == 0, 'reference to an instance that is not there')
+    check(sum('set to -1' in w for w in result['warnings']) == 2, 'no warning about an instance that is not there')
+
+    # The target has the instance, but there it plays an animation without the object that MsgNumObjID is about. In the game's files
+    # the instance MsgInstID is always below the one that refers to it (and is copied along), so this makes one that isn't
+    path = ui / 'common/buySellWindow.gui'
+    original = Gui(path)
+    user = next(i for i, x in enumerate(original.instances) if x[5] == 'num_input_select')
+    wanted = instance_params(original, user)['MsgNumObjID']
+    result = copy(cli, path, [f'instance:{user}'], path, out / 'message_1.gui')
+    message = Gui(out / 'message_1.gui').instances[result['parts'][0]['index'] + 1:]
+    message = next(x for x in message if x[5].startswith('a_numSelect'))
+    index = next(i for i, x in enumerate(Gui(out / 'message_1.gui').instances) if x[0] == message[0])
+    other = next(a[0] for a in original.animations if wanted not in {x[0] for x in original.objects[a[5]:a[5] + a[1]]})
+    for source, target_file, assignment in (('message_1.gui', 'message_2.gui', f'instance:{user}.MsgInstID={message[0]}'),
+                                            ('message_2.gui', 'message_3.gui', f'instance:{index}.AnimationId={other}')):
+        code, _, stderr = run(cli, 'set', out / source, assignment, '-o', out / target_file)
+        check(code == 0, stderr)
+    result = copy(cli, out / 'message_2.gui', [f'instance:{user}'], out / 'message_3.gui', output)
+    params = instance_params(Gui(output), result['parts'][0]['index'])
+    check((params['MsgInstID'], params['MsgNumObjID']) == (message[0], NONE), 'MsgNumObjID of an instance that plays something else')
+    check(any('MsgNumObjID' in w and 'set to -1' in w for w in result['warnings']), 'no warning about MsgNumObjID')
+    result = copy(cli, out / 'message_2.gui', [f'instance:{user}'], out / 'message_2.gui', output)
+    check(instance_params(Gui(output), result['parts'][0]['index'])['MsgNumObjID'] == wanted, 'MsgNumObjID in the same file')
     return problems, checks
 
 
@@ -748,13 +828,14 @@ def main():
             source = rng.choice(files)
             target = source if i < args.count and rng.random() < 0.15 else rng.choice(files)
             if i < args.count:
-                jobs.append((one_copy, (args.cli, source, target, rng.random(), str(out / f'copy_{i}.gui'))))
+                jobs.append((one_copy, (args.cli, args.chunk, source, target, rng.random(), str(out / f'copy_{i}.gui'))))
             else:
                 jobs.append((one_render, (args.cli, args.chunk, source, target, rng.random(), str(out / f'render_{i}.gui'))))
 
         problems, checks = special_cases(args.cli, args.chunk, out)
         totals = collections.Counter({'option / error checks': checks})
-        with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
+        validation = validate(args.cli, args.chunk, pathlib.Path(args.chunk) / 'ui')
+        with concurrent.futures.ProcessPoolExecutor(args.jobs, initializer=set_validation, initargs=(validation,)) as pool:
             for problem, counts in pool.map(call, jobs):
                 totals.update(counts)
                 if problem:

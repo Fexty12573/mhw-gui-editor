@@ -116,8 +116,8 @@ mhw-gui-cli copy corpus/ui/title/title.gui instance:a_title --into my.gui --pare
   one of its children (and is enough on its own). Objects need one of the two. Instances without them become another root instance.
   Objects and instances can't be mixed in one call, animations go with both. The root object of an animation can't be copied, copy
   the animation. Several parts in one call know each other: an instance plays the copy of an animation that is given as well.
-- **IDs and names** are kept if they are free. Else the ID is a new one and the name gets `_2`, `_3`, ... (names of animations and
-  instances are unique in the game's files), or `--name`, if exactly one part is copied. Instances nearly always get a new ID, the
+- **IDs and names** are kept if they are free. Else the ID is a new one and the name gets `_2`, `_3`, ... (names of animations,
+  instances and textures are unique in the game's files), or `--name`, if exactly one part is copied. Instances nearly always get a new ID, the
   table is sorted by it. An animation that is given as a part is always copied, one that only comes along isn't if the target has an
   identical one.
 - **Objects** in an animation with other sequences: the sequences are matched by name. What the copied objects do in a sequence that
@@ -127,9 +127,9 @@ mhw-gui-cli copy corpus/ui/title/title.gui instance:a_title --into my.gui --pare
   instances is dropped with a warning if the target has no such flow, `--add-flows` adds them (all instances of the target run in the
   new flows). In flows the source doesn't know an instance runs if its parent does. References to instances that aren't copied
   (`CursorInstID`, `GridInstID[n]`, `NextArrowInstID`, ...) go to the instance with the same name and type if the target has one, else
-  the value is kept and there is a warning.
+  they are set to -1 (none) with a warning that has the old value.
 - `--no-animations` copies no animations except the ones given as parts. An identical one or one with the same name in the target is
-  used, otherwise the ID is kept, with a warning.
+  used, otherwise the ID is kept, with a warning: until such an animation is there `validate` reports an error.
 - Errors, nothing is written: copying between a 2D and a 3D file (`attr & 2` in the header, other params and an inverted y axis),
   putting something into an animation that it plays itself, MHGU files.
 
@@ -144,7 +144,8 @@ changedFlows   flows that got longer because of what is animated on the copies (
 warnings   what was dropped, or kept although it doesn't refer to the right thing. **Read them.**
 ```
 All indices are the ones of the written file. Fonts, `FontStyleId` and font filters from 0x01000000 on are the game's own and valid in
-every file. Object IDs in instances (`MsgNumObjID`, `CursorID`, ...) stay right because animations are copied with their object IDs.
+every file. A copy into a sound file is sound, too (`validate` has nothing to say that it doesn't say about the source or the target,
+except with `--no-animations`). Object IDs in instances (`MsgNumObjID`, `CursorID`, ...) stay right because animations are copied with their object IDs.
 
 MHGU: not supported, the writer loses content of these files.
 
