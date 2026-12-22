@@ -76,6 +76,15 @@
     <ClCompile Include="GUIParamTemplates.cpp">
       <Filter>Source Files\rGUI</Filter>
     </ClCompile>
+    <ClCompile Include="GUIPlayback.cpp">
+      <Filter>Source Files\rGUI</Filter>
+    </ClCompile>
+    <ClCompile Include="GUIPreview.cpp">
+      <Filter>Source Files\rGUI</Filter>
+    </ClCompile>
+    <ClCompile Include="GUIPreviewLibrary.cpp">
+      <Filter>Source Files\rGUI</Filter>
+    </ClCompile>
     <ClCompile Include="GUIParamTemplatesData.cpp">
       <Filter>Source Files\rGUI</Filter>
     </ClCompile>
@@ -235,6 +244,15 @@
       <Filter>Header Files\rGUI</Filter>
     </ClInclude>
     <ClInclude Include="GUIFile.h">
+      <Filter>Header Files\rGUI</Filter>
+    </ClInclude>
+    <ClInclude Include="GUIPlayback.h">
+      <Filter>Header Files\rGUI</Filter>
+    </ClInclude>
+    <ClInclude Include="GUIPreview.h">
+      <Filter>Header Files\rGUI</Filter>
+    </ClInclude>
+    <ClInclude Include="GUIPreviewLibrary.h">
       <Filter>Header Files\rGUI</Filter>
     </ClInclude>
     <ClInclude Include="GUIParamTemplates.h">
