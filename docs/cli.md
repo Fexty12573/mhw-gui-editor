@@ -178,7 +178,8 @@ animate title.gui object:1.PosX --sequence DISP_IN --remove -o out.gui
   `Event00`, `Event01`, ... (root objects), which only exist as animations.
 
 What changes along with it (in `changes`, `"auto": true`): the `FrameCount` of the object sequence follows its last key, the one of
-the sequence is raised if a not looping object sequence gets longer than it, `TotalFrameCount` of a flow is always its last key. A
+the sequence is raised if a not looping object sequence gets longer than it, `TotalFrameCount` of a flow is always its last key.
+`LoopStart` becomes 0 if it would be behind the new end (keep that in mind when you remove an animation to create it again). A
 constant value the object sequence had for the param (`set --add objseq:...`) is replaced. An instance that a flow animates is also set
 to run in that flow. Shorten a sequence yourself with `set sequence:<i>.FrameCount=...`.
 

@@ -340,7 +340,7 @@ json find_sequence_references(const GUIFile& file, u32 animation_id, u32 sequenc
         const auto target = "instance:" + std::to_string(instance.Index);
         check_init_param(instance, "SequenceId", target);
         for (size_t f = 0; f < file.flow_processes().size(); ++f) {
-            check_params(file.flow_processes()[f], "SequenceId", instance.ID, target + " in flow-process:" + std::to_string(f));
+            check_params(file.flow_processes()[f], "SequenceId", instance.ID, target + " in flowprocess:" + std::to_string(f));
         }
     }
 

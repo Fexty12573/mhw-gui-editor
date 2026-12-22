@@ -481,6 +481,12 @@ void update_object_sequence_length(GUIFile& file, u32 index, std::optional<u32> 
     sequence.FrameCount = static_cast<s16>(count);
     changes.push_back(auto_change("objseq:" + std::to_string(index), "FrameCount", "S16", old_count, count));
 
+    // A loop can't start behind the end, the whole sequence loops then
+    if (sequence.LoopStart > count && sequence.LoopStart <= old_count) {
+        changes.push_back(auto_change("objseq:" + std::to_string(index), "LoopStart", "S16", sequence.LoopStart, 0));
+        sequence.LoopStart = 0;
+    }
+
     if (const bool loops = (sequence.Attr & 1) != 0; !loops && count > old_count) {
         const auto place = find_object_sequence(file, index);
         auto& parent = file.sequences().at(place.Sequence);
@@ -499,8 +505,17 @@ void update_flow_lengths(GUIFile& file, json& changes) {
 
     file.update_flow_frame_counts();
     for (size_t i = 0; i < old_counts.size(); ++i) {
-        if (const auto count = file.flow_processes()[i].TotalFrameCount; count != old_counts[i]) {
-            changes.push_back(auto_change("flow-process:" + std::to_string(i), "TotalFrameCount", "U32", old_counts[i], count));
+        auto& process = file.flow_processes()[i];
+        const auto count = process.TotalFrameCount;
+        if (count == old_counts[i]) {
+            continue;
+        }
+
+        const auto target = "flowprocess:" + std::to_string(i);
+        changes.push_back(auto_change(target, "TotalFrameCount", "U32", old_counts[i], count));
+        if (const u32 loop_start = process.LoopData.LoopStart; loop_start > count && loop_start <= old_counts[i]) {
+            changes.push_back(auto_change(target, "LoopStart", "U32", loop_start, 0));
+            process.LoopData.LoopStart = 0;
         }
     }
 }

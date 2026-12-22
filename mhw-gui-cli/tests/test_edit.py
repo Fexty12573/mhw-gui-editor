@@ -176,11 +176,18 @@ class Tester:
         return ["--keys", f"@{self.keys_file}"]
 
     @staticmethod
-    def undo_sequence_lengths(dump, changes):
-        """Sequences are never shorter than what is animated in them, some of the game's are"""
+    def undo_lengths(dump, changes):
+        """Sequences are never shorter than what is animated in them, some of the game's are. A loop start that was behind the
+        end while there were no keys doesn't come back."""
         for c in changes:
-            if c["target"].startswith("sequence:"):
-                dump["sequences"][int(c["target"].split(":")[1])]["frameCount"] = c["old"]
+            index = int(c["target"].split(":")[1])
+            if c["param"] == "LoopStart":
+                if c["target"].startswith("objseq:"):
+                    dump["objectSequences"][index]["loopStart"] = c["old"]
+                else:
+                    dump["flowProcesses"][index]["loopStart"] = c["old"]
+            elif c["target"].startswith("sequence:"):
+                dump["sequences"][index]["frameCount"] = c["old"]
 
     # ---- tests ----
 
@@ -194,8 +201,9 @@ class Tester:
             result, dump = self.edit("animate", target, *options, "--remove")
             if result["old"] != param["keys"] or result["new"] is not None or dump["header"]["counts"]["params"] != self.base["header"]["counts"]["params"] - 1:
                 raise Failure(f"animate --remove {target}")
+            removal = result["changes"]
             result, dump = self.edit("animate", target, *options, *self.write_keys(param), source=self.temp[0], output=1)
-            self.undo_sequence_lengths(dump, result["changes"])
+            self.undo_lengths(dump, result["changes"] + [c for c in removal if c["param"] == "LoopStart"])
             self.same("param removed and added", dump)
 
     def test_new_keys(self):
@@ -239,7 +247,9 @@ class Tester:
 
         copied = self.random.randrange(anim["sequenceCount"])
         source = self.base["sequences"][anim["sequenceIndex"] + copied]
-        result, dump = self.edit("sequence", *select, "--add", name, "--copy", source["id"])
+        # What is odd about the keys of the copied sequence is there twice then
+        result, dump = self.edit("sequence", *select, "--add", name, "--copy", source["id"],
+                                 causes=("key-same-frame", "key-after-end", "key-curve", "loop-start", "huge-value"))
         for o, index in zip(self.base["objects"][anim["rootObjectIndex"]:], result["objectSequences"]):
             if strip(dump["objectSequences"][index]) != strip(self.base["objectSequences"][o["objectSequenceIndex"] + copied]):
                 raise Failure(f"copied object sequence {index}")
@@ -382,7 +392,7 @@ class Tester:
             if dump["objectSequences"][s["index"]]["frameCount"] != max(s["frameCount"], key["frame"] + 7):
                 raise Failure(f"length after moving a key: {result}")
             _, dump = self.edit("set", f"key:{key['index']}.Frame={key['frame']}", source=self.temp[0], output=1)
-            self.undo_sequence_lengths(dump, result["changes"])
+            self.undo_lengths(dump, result["changes"])
             if s["frameCount"] >= key["frame"] + 7 or s["frameCount"] == key["frame"]:
                 self.same("key moved and restored", dump)
 
