@@ -198,6 +198,8 @@
     <ClCompile Include="GUIExtendData.cpp" />
     <ClCompile Include="GUIFile.cpp" />
     <ClCompile Include="GUIFileEdit.cpp" />
+    <ClCompile Include="GUIParamTemplates.cpp" />
+    <ClCompile Include="GUIParamTemplatesData.cpp" />
     <ClCompile Include="GUIFlow.cpp" />
     <ClCompile Include="GUIFlowProcess.cpp" />
     <ClCompile Include="GUIFontFilter.cpp" />
@@ -245,6 +247,7 @@
     <ClInclude Include="GUIExtendData.h" />
     <ClInclude Include="GUIFile.h" />
     <ClInclude Include="GUIFileData.h" />
+    <ClInclude Include="GUIParamTemplates.h" />
     <ClInclude Include="GUIFlow.h" />
     <ClInclude Include="GUIFlowProcess.h" />
     <ClInclude Include="GUIFontFilter.h" />
