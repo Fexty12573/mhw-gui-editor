@@ -4,9 +4,10 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <stdexcept>
 
-PreviewLibrary::PreviewLibrary(const Settings& settings, ID3D11Device* device, ID3D11DeviceContext* context)
-    : m_settings(settings), m_device(device), m_context(context) {
+PreviewLibrary::PreviewLibrary(const Settings& settings, Loader loader, ID3D11Device* device, ID3D11DeviceContext* context)
+    : m_settings(settings), m_loader(std::move(loader)), m_device(device), m_context(context) {
 }
 
 std::filesystem::path PreviewLibrary::find_file(const std::string& relative_path) const {
@@ -30,26 +31,29 @@ GUIFile* PreviewLibrary::get_gui(const std::string& path) {
     }
 
     auto& file = m_files[path];
-    const auto full_path = find_file(path + ".gui");
-    if (full_path.empty()) {
-        spdlog::error("Could not find GUI file: {}", path);
-        return nullptr;
-    }
-
     try {
-        auto loaded = std::make_unique<GUIFile>();
-        BinaryReader reader(full_path);
-        loaded->load_from(reader);
-
-        if (loaded->get_version() == GUIFile::Version::MHW) {
-            loaded->update_indices();
-            file = std::move(loaded);
+        const auto full_path = find_file(path + ".gui");
+        if (full_path.empty()) {
+            throw std::runtime_error("there is no such file in the native / chunk directory");
         }
+
+        auto loaded = m_loader(full_path);
+        if (!loaded || loaded->get_version() != GUIFile::Version::MHW) {
+            throw std::runtime_error("it is not an MHW file");
+        }
+
+        file = std::move(loaded);
     } catch (const std::exception& e) {
         spdlog::error("Could not load GUI file {}: {}", path, e.what());
+        m_errors[path] = e.what();
     }
 
     return file.get();
+}
+
+std::string PreviewLibrary::get_error(const std::string& path) const {
+    const auto it = m_errors.find(path);
+    return it != m_errors.end() ? it->second : std::string{};
 }
 
 const std::string* PreviewLibrary::find_gui_path(const GUIFile* file) const {

@@ -3,6 +3,7 @@
 #include "GUIFile.h"
 #include "GUIPlayback.h"
 #include "GUIPreviewLibrary.h"
+#include "GUIPreviewText.h"
 #include "Sampler.h"
 
 #include <imgui.h>
@@ -57,6 +58,9 @@ struct PreviewProjection {
 	ImVec2 ViewSize = { 1920, 1080 };
 
 	[[nodiscard]] ImVec2 project(const vector3& p) const;
+
+	// Size of a unit on the screen, without the transform of the object and perspective
+	[[nodiscard]] float get_pixels_per_unit() const;
 };
 
 // State handed down from an object to its children, and from an instance to its animation and its children
@@ -136,6 +140,19 @@ struct PreviewStats {
 		Bounds Area;								// of its own animation, without child instances
 	};
 
+	// A text object (cGUIObjMessage, cGUIObjSizeAdjustMessage, cGUIObjText)
+	struct Text {
+		const GUIFile* File = nullptr;
+		const GUIObject* Object = nullptr;
+		std::optional<u32> Instance;	// whose animation it is in, window mode only
+		std::string Shown;
+		bool IsPlaceholder = true;		// false if set_texts() has the text
+		s32 Font = 0;
+		ImVec2 FontSize = {};
+		ImVec4 Color = {};				// final colour, 0 .. 1
+		Bounds Area;					// of the letters
+	};
+
 	u32 ObjectsVisited = 0;
 	u32 Quads = 0;
 	std::map<ObjectType, u32> UnsupportedObjects;	// visible objects of a type the preview doesn't draw (yet)
@@ -143,6 +160,7 @@ struct PreviewStats {
 	std::set<std::pair<const GUIFile*, u32>> MissingTextures; // GUITexture IDs used by drawn objects whose texture isn't loaded
 	std::set<std::string> MissingFiles;				// other .gui files that could not be loaded
 	std::vector<Instance> Instances;
+	std::vector<Text> Texts;
 
 	// Bounding box of everything that was drawn, in the coordinates of the draw list (screen space)
 	Bounds Area;
@@ -165,6 +183,12 @@ public:
 
 	// Animations of other files are only drawn with a library. It has to outlive the renderer.
 	void set_library(PreviewLibrary* library) { m_library = library; }
+
+	// Texts are only drawn with this, it has to outlive the renderer
+	void set_text(PreviewText* text) { m_text = text; }
+
+	// The game sets all texts at run time, the files don't have any. Text objects show what is in here for their name, or their name.
+	void set_texts(std::map<std::string, std::string> texts) { m_texts = std::move(texts); }
 
 	// The animation an instance plays (ResourceId == -1 and AnimationId set), null if it points somewhere else
 	[[nodiscard]] static const GUIAnimation* find_instance_animation(GUIFile& file, const GUIInstance& instance);
@@ -205,6 +229,9 @@ private:
 	void draw_object_chain(const Scope& scope, s32 first_object_index, const PreviewContext& parent_ctx, AnimationStack& anim_stack);
 	void draw_object(const Scope& scope, const GUIObject& obj, const PropertyList& props, const PreviewContext& parent_ctx, AnimationStack& anim_stack);
 
+	void draw_text(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const PreviewContext& ctx);
+	[[nodiscard]] const GUIFontFilter* find_font_filter(const GUIFile& file, u32 id);
+
 	void draw_instance_chain(s32 first_instance_index, const PreviewContext& parent_ctx, bool visible);
 	void draw_instance(u32 index, const PropertyList& props, const PreviewContext& parent_ctx, bool visible, bool copy);
 	void draw_button_list(u32 index, const PropertyList& props, const PreviewContext& ctx, bool visible);
@@ -240,10 +267,13 @@ private:
 	ID3D11Device* m_device;
 	ID3D11DeviceContext* m_context;
 	PreviewLibrary* m_library = nullptr;
+	PreviewText* m_text = nullptr;
+	std::map<std::string, std::string> m_texts;
 
 	ImDrawList* m_draw_list = nullptr;
 	PreviewStats m_stats;
 	PreviewStats::Bounds* m_instance_bounds = nullptr; // of the instance that is drawn right now
+	std::optional<u32> m_current_instance;
 	PreviewProjection m_projection;
 	PreviewTransform m_root_transform; // offset and zoom of 2D files
 

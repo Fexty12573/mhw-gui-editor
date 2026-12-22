@@ -25,7 +25,7 @@ namespace {
 
 constexpr float DEG_TO_RAD = 0.017453292519943295f;
 constexpr float F32_EPSILON = 1.1920929e-07f;
-constexpr int MAX_OBJECT_DEPTH = 256;
+constexpr int MAX_OBJECT_DEPTH = 128; // the deepest file needs far less, and every level takes a few KB of the stack
 constexpr size_t MAX_QUADS_PER_BATCH = 8192; // keeps a batch below 64K vertices
 constexpr size_t MAX_TILES = 16384;
 constexpr u32 MAX_BUTTON_COPIES = 256;
@@ -35,6 +35,9 @@ constexpr u32 MAX_BUTTON_COPIES = 256;
 constexpr float CAMERA_PIXELS_PER_UNIT = 28.6f;
 constexpr float CAMERA_DISTANCE = 107.0f;
 constexpr ImVec2 CAMERA_ORIGIN = { 1014.0f / 1920.0f, 62.0f / 1080.0f }; // relative to the view
+
+// One unit of Size / Softness of a font filter relative to the font size, compared with screenshots of the game
+constexpr float FILTER_STEP = 0.0025f;
 
 // 3D files whose content reaches further than this (in units) aren't made for that camera, their units are pixels
 constexpr float MAX_WORLD_SIZE = 100.0f;
@@ -391,6 +394,28 @@ s32 get_priority(const PropertyList& props) {
     return static_cast<s32>(props.get_u32("Priority", 0));
 }
 
+// The colour of a text is set by FontStyleId (the colour of a style), Color or RGB, and Alpha
+ImVec4 read_text_color(const PropertyList& props, PreviewText& text) {
+    ImVec4 color = { 1, 1, 1, 1 };
+    const auto set_rgb = [&color](const ImVec4& rgb) { color = { rgb.x, rgb.y, rgb.z, color.w }; };
+
+    for (const auto& param : props.entries()) {
+        if (param.Name == "FontStyleId") {
+            if (const auto style = text.find_style_color(param.Value32)) {
+                set_rgb(*style);
+            }
+        } else if (param.Name == "Color") {
+            color = to_vec4(param.ValueVector);
+        } else if (param.Name == "RGB") {
+            set_rgb(to_vec4(param.ValueVector));
+        } else if (param.Name == "Alpha") {
+            color.w = static_cast<float>(static_cast<s32>(param.Value32)) / 255.0f;
+        }
+    }
+
+    return color;
+}
+
 // The frame of the objects with FixFrame is up to the game, it depends on how much there is to scroll or how full a gauge is.
 // Bars and gauges are drawn in full, everything else stays at the first frame.
 float get_default_fix_frame(const GUIInstance& instance, const PropertyList& props) {
@@ -546,6 +571,14 @@ ImVec2 PreviewProjection::project(const vector3& p) const {
     const float unit = CAMERA_PIXELS_PER_UNIT * ViewSize.y / 1080.0f;
     const ImVec2 position = CAMERA_ORIGIN * ViewSize + ImVec2{ p.x, -p.y } * unit;
     return Offset + (center + (position - center) * perspective) * Scale;
+}
+
+float PreviewProjection::get_pixels_per_unit() const {
+    switch (View) {
+    case PreviewView::Camera3D: return CAMERA_PIXELS_PER_UNIT * ViewSize.y / 1080.0f * Scale;
+    case PreviewView::Pixels3D: return Scale;
+    default: return 1.0f;
+    }
 }
 
 GUIPreviewRenderer::GUIPreviewRenderer(GUIFile& file, ID3D11Device* device, ID3D11DeviceContext* context)
@@ -1084,13 +1117,27 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
         pop_clip_rect = true;
     } break;
 
+    case ObjectType::cGUIObjMessage: [[fallthrough]];
+    case ObjectType::cGUIObjSizeAdjustMessage: [[fallthrough]];
+    case ObjectType::cGUIObjText:
+        if (m_measuring) {
+            if (const auto size = props.get_vector("Size")) {
+                measure_rect(get_control_point_rect(props.get_u32("ControlPoint", 0), { size->x, size->y }));
+            }
+        } else if (m_text) {
+            draw_text(file, obj, props, ctx);
+        } else {
+            ++m_stats.UnsupportedObjects[obj.Type];
+        }
+        break;
+
     case ObjectType::cGUIObjRoot: [[fallthrough]];
     case ObjectType::cGUIObjNull: [[fallthrough]];
     case ObjectType::cGUIObjHitRect:
         break; // nothing to see
 
     default:
-        // Message, Text, Effect, Material, ... draw nothing (yet) but still have children
+        // Effect, Material, ... draw nothing (yet) but still have children
         is_mask = false;
         ++m_stats.UnsupportedObjects[obj.Type];
         break;
@@ -1111,6 +1158,173 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
     if (pop_clip_rect) {
         draw_list->PopClipRect();
     }
+}
+
+// See 0x14233e5d0: the font filters are drawn behind the letters, slot 1 below slot 0
+void GUIPreviewRenderer::draw_text(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const PreviewContext& ctx) {
+    const auto box = props.get_vector("Size");
+    const auto font_size = props.get_vector("FontSize");
+    if (!box || !font_size || font_size->x <= 0.0f || font_size->y <= 0.0f) {
+        return;
+    }
+
+    PreviewStats::Text info{ .File = &file, .Object = &obj, .Instance = m_current_instance };
+    info.Font = static_cast<s32>(props.get_u32("Font", 0));
+    info.FontSize = { font_size->x, font_size->y };
+    info.Color = read_text_color(props, *m_text);
+
+    if (const auto it = m_texts.find(obj.Name); it != m_texts.end()) {
+        info.Shown = it->second;
+        info.IsPlaceholder = false;
+    } else {
+        // Nearly all of them are called msg_something
+        info.Shown = obj.Name.starts_with("msg_") && obj.Name.size() > 4 ? obj.Name.substr(4) : obj.Name;
+    }
+
+    const auto letter_space = static_cast<float>(static_cast<s32>(props.get_u32("LetterSpace", 0)));
+    const auto text = m_text->layout(info.Shown, info.Font, letter_space / font_size->x);
+    if (!text) {
+        ++m_stats.UnsupportedObjects[obj.Type]; // no fonts
+        return;
+    }
+
+    // ---- place the lines in the box
+    const u32 layout = props.get_u32("Layout", 0);
+    const u32 horizontal = layout & 0xF; // 0 left, 1 centre, 2 right
+    const u32 vertical = layout >> 4;    // 0 top, 1 middle, 2 bottom
+
+    const auto rect = get_control_point_rect(props.get_u32("ControlPoint", 0), { box->x, box->y });
+    const auto& lines = text->Lines;
+    const float letter_height = font_size->y * (text->Ascent + text->Descent);
+    const float line_height = letter_height + static_cast<float>(static_cast<s32>(props.get_u32("LineSpace", 0)));
+    const float height = letter_height + line_height * static_cast<float>(lines.size() - 1);
+    const float top = vertical == 1 ? (rect.Y0 + rect.Y1 - height) * 0.5f : vertical == 2 ? rect.Y1 - height : rect.Y0;
+
+    float longest = 0.0f;
+    for (const auto& line : lines) {
+        longest = std::max(longest, line.Width * font_size->x);
+    }
+
+    // AutoScale squeezes text that is too long into the box
+    const float squeeze = props.get_bool("AutoScale", false) && longest > box->x && box->x > 0.0f ? box->x / longest : 1.0f;
+
+    // ---- the letters are rasterized in the size they have on the screen
+    const float down = m_projection.View == PreviewView::Flat ? 1.0f : -1.0f;
+    const float screen_scale = length(ctx.World.Y) * m_projection.get_pixels_per_unit();
+    const int pixels = static_cast<int>(std::lround(std::clamp(font_size->y * screen_scale, 1.0f, 400.0f)));
+    const ImVec2 unit = { font_size->x / static_cast<float>(pixels) * squeeze, font_size->y / static_cast<float>(pixels) }; // of a pixel of a letter
+
+    const auto blend = static_cast<BlendState>(props.get_u32("BlendState", 0));
+    const auto state = get_render_state(SamplerMode::ClampLinear, blend, ctx);
+
+    const auto draw_layer = [&](const PreviewTextStyle& style, const ImVec4& color, ImVec2 offset) {
+        const auto packed_color = to_color(color, ctx.Tint);
+        if ((packed_color & IM_COL32_A_MASK) == 0) {
+            return;
+        }
+
+        std::map<ID3D11ShaderResourceView*, std::vector<PreviewVertex>> batches; // by page of the atlas
+
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const auto& line = lines[i];
+            const float width = line.Width * font_size->x * squeeze;
+            const float left = horizontal == 1 ? (rect.X0 + rect.X1 - width) * 0.5f : horizontal == 2 ? rect.X1 - width : rect.X0;
+            const float baseline = top + font_size->y * text->Ascent + line_height * static_cast<float>(i);
+
+            for (const auto& letter : line.Letters) {
+                const auto& glyph = m_text->get_glyph(*letter.Font, letter.Glyph, pixels, style);
+                if (!glyph.Texture) {
+                    continue;
+                }
+
+                const ImVec2 pen = { left + letter.X * font_size->x * squeeze + offset.x, baseline + offset.y };
+                const ImVec2 min = pen + glyph.Min * unit, max = pen + glyph.Max * unit;
+                const ImVec2 corners[4] = { min, { max.x, min.y }, { min.x, max.y }, max };
+                const ImVec2 uvs[4] = { glyph.UVMin, { glyph.UVMax.x, glyph.UVMin.y }, { glyph.UVMin.x, glyph.UVMax.y }, glyph.UVMax };
+
+                for (int c = 0; c < 4; ++c) {
+                    const auto position = m_projection.project(ctx.World.apply({ corners[c].x, corners[c].y * down, 0.0f }));
+                    batches[glyph.Texture].push_back({ position, uvs[c], packed_color });
+                    info.Area.extend(position);
+                }
+            }
+        }
+
+        for (const auto& [texture, vertices] : batches) {
+            if (state) {
+                m_draw_list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+                    static_cast<PreviewRenderState*>(cmd->UserCallbackData)->apply();
+                }, state);
+            }
+
+            submit_quads(m_draw_list, true, reinterpret_cast<ImTextureID>(texture), vertices);
+            m_stats.Quads += static_cast<u32>(vertices.size() / 4);
+
+            if (state) {
+                m_draw_list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+                    static_cast<PreviewRenderState*>(cmd->UserCallbackData)->restore();
+                }, state);
+            }
+        }
+    };
+
+    for (const auto* slot : { "FontFilter1", "FontFilter0" }) {
+        const auto* filter = find_font_filter(file, props.get_u32(slot, 0xFFFFFFFF));
+        if (!filter) {
+            continue;
+        }
+
+        const auto* field = dynamic_cast<const GUIFontFilterDistanceField*>(filter);
+        if (!field) {
+            ++m_stats.Approximations["Font filter " + std::string(enum_to_string(filter->Type)) + " (not drawn)"];
+            continue;
+        }
+
+        const float pixels_per_step = static_cast<float>(pixels) * FILTER_STEP;
+        const float radians = static_cast<float>(field->OffsetAngle) * DEG_TO_RAD;
+        const float distance = static_cast<float>(field->Offset) * font_size->y / 32.0f;
+
+        for (u32 i = std::min(field->ParamNum, 2u); i-- > 0;) {
+            const auto& layer = field->Params[i];
+            const PreviewTextStyle style = {
+                .Border = static_cast<float>(layer.Size) * pixels_per_step,
+                .Softness = std::max(static_cast<float>(layer.Softness) * pixels_per_step, 0.5f)
+            };
+
+            auto color = to_vec4(GUIFontFilter::color_to_vector4(layer.Color));
+            color.w *= info.Color.w;
+            draw_layer(style, color, { std::cos(radians) * distance, std::sin(radians) * distance });
+        }
+    }
+
+    draw_layer({}, info.Color, { 0, 0 });
+
+    if (info.Area.Valid) {
+        extend_bounds(ctx, info.Area.Min);
+        extend_bounds(ctx, info.Area.Max);
+        info.Color = info.Color * ctx.Tint;
+        m_stats.Texts.push_back(std::move(info));
+    }
+}
+
+// Filters with 0x01000000 in their ID are the ones of ui\font\common_filter_world, all files share them
+const GUIFontFilter* GUIPreviewRenderer::find_font_filter(const GUIFile& file, u32 id) {
+    if (id == 0xFFFFFFFF) {
+        return nullptr;
+    }
+
+    const GUIFile* source = &file;
+    if ((id & 0xFF000000) == 0x01000000) {
+        source = m_library ? m_library->get_gui("ui\\font\\common_filter_world") : nullptr;
+        id &= 0x00FFFFFF;
+    }
+
+    if (!source) {
+        return nullptr;
+    }
+
+    const auto it = std::ranges::find_if(source->font_filters(), [id](const auto& filter) { return filter && filter->ID == id; });
+    return it != source->font_filters().end() ? it->get() : nullptr;
 }
 
 void GUIPreviewRenderer::draw_instance_chain(s32 first_instance_index, const PreviewContext& parent_ctx, bool visible) {
@@ -1216,11 +1430,13 @@ void GUIPreviewRenderer::draw_instance(u32 index, const PropertyList& props, con
             }
 
             m_instance_bounds = &info.Area;
+            m_current_instance = index;
 
             AnimationStack anim_stack = { { file, animation->ID } };
             draw_object_chain({ file, &playback }, static_cast<s32>(animation->RootObjectIndex), animation_ctx, anim_stack);
 
             m_instance_bounds = nullptr;
+            m_current_instance.reset();
             info.File = file;
             info.Animation = animation;
 

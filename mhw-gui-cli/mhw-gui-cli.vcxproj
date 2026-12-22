@@ -120,6 +120,7 @@
     <ClCompile Include="..\mhw-gui-editor\GUIPlayback.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIPreview.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIPreviewLibrary.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIPreviewText.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIResource.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUISequence.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUITexture.cpp" />

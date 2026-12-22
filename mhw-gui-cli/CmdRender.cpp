@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 
 namespace cli {
 
@@ -86,12 +87,17 @@ json stats_to_json(const PreviewStats& stats, const PreviewLibrary& library) {
         approximations[what] = count;
     }
 
+    json missing_files = json::array();
+    for (const auto& path : stats.MissingFiles) {
+        missing_files.push_back({ { "path", path }, { "reason", library.get_error(path) } });
+    }
+
     return {
         { "objectsVisited", stats.ObjectsVisited },
         { "quads", stats.Quads },
         { "bounds", bounds_to_json(stats.Area) }, // of everything that was drawn, in image pixels (before clipping)
         { "missingTextures", std::move(missing) },
-        { "missingFiles", stats.MissingFiles },
+        { "missingFiles", std::move(missing_files) }, // other .gui files whose animations are used
         { "unsupportedObjects", std::move(unsupported) }, // visible, but the preview can't draw them yet
         { "approximations", std::move(approximations) }, // drawn, but not exactly like in the game
     };
@@ -105,6 +111,35 @@ float get_visible_part(const PreviewStats::Bounds& area, ImVec2 offset, u32 widt
         * overlap(area.Min.y + offset.y, area.Max.y + offset.y, static_cast<float>(height));
 
     return total > 0.0f ? visible / total : 1.0f;
+}
+
+json texts_to_json(const GUIFile& file, const PreviewStats& stats, const PreviewLibrary& library) {
+    json result = json::array();
+    for (const auto& text : stats.Texts) {
+        json entry = {
+            { "object", { { "index", text.Object->Index }, { "id", text.Object->ID }, { "name", text.Object->Name } } },
+        };
+
+        if (const auto path = library.find_gui_path(text.File)) {
+            entry["file"] = *path; // the object belongs to another .gui file
+        }
+
+        if (text.Instance) {
+            entry["instance"] = { { "index", *text.Instance }, { "name", file.instances()[*text.Instance].Name } };
+        }
+
+        const auto channel = [](float value) { return static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f)); };
+
+        entry["shown"] = text.Shown;
+        entry["source"] = text.IsPlaceholder ? "runtime" : "option"; // runtime = the game sets it, a placeholder is drawn
+        entry["font"] = { { "slot", text.Font }, { "path", PreviewText::get_slot_name(text.Font) } };
+        entry["fontSize"] = json::array({ float_to_json(text.FontSize.x), float_to_json(text.FontSize.y) });
+        entry["color"] = json::array({ channel(text.Color.x), channel(text.Color.y), channel(text.Color.z), channel(text.Color.w) });
+        entry["bounds"] = bounds_to_json(text.Area);
+        result.push_back(std::move(entry));
+    }
+
+    return result;
 }
 
 const char* get_sequence_name(const GUIFile& file, const GUIAnimation& animation, u32 id) {
@@ -364,9 +399,31 @@ int run_render(const argparse::ArgumentParser& command) {
             " textures could not be loaded, their objects are drawn as red outlines. Check --chunk / --native / Config.toml.");
     }
 
-    PreviewLibrary library(settings, gfx.get_device(), gfx.get_context());
+    PreviewLibrary library(settings, [](const auto& path) { return load_gui_file(path); }, gfx.get_device(), gfx.get_context());
     GUIPreviewRenderer renderer(*file, gfx.get_device(), gfx.get_context());
     renderer.set_library(&library);
+
+    PreviewText text(library, gfx.get_device(), gfx.get_context());
+    if (!command.get<bool>("--no-text")) {
+        renderer.set_text(&text);
+    }
+
+    std::map<std::string, std::string> texts;
+    for (const auto& assignment : command.get<std::vector<std::string>>("--text")) {
+        const auto separator = assignment.find('=');
+        if (separator == std::string::npos) {
+            throw std::runtime_error("--text needs OBJECT=TEXT (got '" + assignment + "')");
+        }
+
+        auto value = assignment.substr(separator + 1);
+        for (size_t i = 0; (i = value.find("\\n", i)) != std::string::npos; ++i) {
+            value.replace(i, 2, "\n");
+        }
+
+        texts[assignment.substr(0, separator)] = std::move(value);
+    }
+
+    renderer.set_texts(texts);
 
     const auto output = std::filesystem::path(command.get<std::string>("--output"));
 
@@ -466,6 +523,14 @@ int run_render(const argparse::ArgumentParser& command) {
             entry["frame"] = float_to_json(renderer.get_frame());
         }
 
+        entry["texts"] = texts_to_json(*file, renderer.get_stats(), library);
+
+        for (const auto& [name, value] : texts) {
+            if (std::ranges::none_of(renderer.get_stats().Texts, [&](const auto& t) { return t.Object->Name == name; })) {
+                warnings.push_back("--text " + name + ": no text object with this name was drawn");
+            }
+        }
+
         entry["stats"] = stats_to_json(renderer.get_stats(), library);
 
         if (fitted) {
@@ -530,6 +595,9 @@ Command make_render_command() {
     parser->add_argument("--frame").metavar("N").help("Frame of the (last) flow / the sequence. Without it the state after everything that ends has ended").scan<'g', double>();
     parser->add_argument("--fix-frame").metavar("INSTANCE=N").help("Window: frame of the objects the game moves itself (FixFrame), e.g. how full a gauge is. "
         "Scroll bars and gauges are full by default, others are at frame 0. Can be repeated").append().default_value(std::vector<std::string>{});
+    parser->add_argument("--text").metavar("OBJECT=TEXT").help("Text of the message objects with this name (\\n = new line). The files have no texts, "
+        "without this the name of the object is drawn. Can be repeated").append().default_value(std::vector<std::string>{});
+    parser->add_argument("--no-text").help("Don't draw texts").flag();
     parser->add_argument("--details").help("Window: list the instances that were drawn").flag();
     parser->add_argument("--size").metavar("WxH").help("Image size, defaults to the view size of the file (usually 1920x1080)");
     parser->add_argument("--offset").metavar("X,Y").help("Moves the animation inside the view (the editor's Offset X / Y sliders)").default_value(std::string("0,0"));
