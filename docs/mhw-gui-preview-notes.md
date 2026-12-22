@@ -86,7 +86,7 @@ material at run time.
 - `FontFilter0` / `FontFilter1` draw a border or glow behind the letters [code: 0x14233e5d0], 1 below 0. An ID with 0x01000000 set is a
   filter of `ui\font\common_filter_world`, others are in the same file. One unit of `Size` / `Softness` is drawn as 0.0025 em, which is
   fitted to screenshots, not read from the code. Only distance field filters are drawn, the others
-  (GradationOverlay, Border, Shadow, in 12 windows) are reported.
+  (GradationOverlay, Border, Shadow, in 9 windows) are reported.
 - cGUIObjSizeAdjustMessage has two more sets of position, size and font size (`Normal...`, `Adjust...`) and `AdjstMode`. What makes the
   game use them wasn't found, the preview uses the plain params and reports it. (`NormalSize` = `Size` in 83 of 104.)
 - cGUIObjText (5 objects): the typing effect is ignored, the whole text is shown.
