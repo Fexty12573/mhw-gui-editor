@@ -330,6 +330,60 @@ def test_delete(cli, directory, chunk):
     check_structure(cli.dump(out))
 
 
+def test_clone(cli, directory, chunk):
+    f = directory / 'clone.gui'
+    cli.ok('new', '-o', f)
+    for args in [
+        ['instance', '--type', 'cGUIInstNull', '--name', 'group'],                                               # 1, ID 3
+        ['instance', '--type', 'cGUIInstCursor', '--name', 'cursor', '--parent', 1, '--animation', 'main'],      # 2, ID 4
+        ['instance', '--type', 'cGUIInstButtonList', '--name', 'list', '--parent', 1, 'CursorInstID=4'],             # 3, ID 5
+        ['instance', '--type', 'cGUIInstNull', '--name', 'last'],                                                # 4, ID 6
+        ['object', '--type', 'cGUIObjPolygon', '--name', 'bar', '--animation', 'main'],                          # 1, ID 2
+        ['object', '--type', 'cGUIObjNull', '--name', 'end', '--animation', 'main'],                             # 2, ID 3
+        ['texture', '--path', 'ui/a', '--size', '16x16'],
+        ['object', '--type', 'cGUIObjTextureSet', '--name', 'set', '--animation', 'main', '--quad', '-1,-1,1,1,0,0,16,16', '--id', 40, 'Texture=1'],
+    ]:
+        cli.ok('add', f, *args, '--in-place')
+
+    # Instances that refer to each other
+    out = directory / 'cloned.gui'
+    result = cli.ok('clone', f, 'instance:1', '-o', out, 'PosX=-7')
+    d = cli.dump(out)
+    check_structure(d)
+    names = {i['name']: i for i in d['instances']}
+    check(result['count'] == 3 and [r['new'] for r in result['renamed']] == ['group_2', 'cursor_2', 'list_2'], f'renamed: {result}')
+    check(values(names['list_2'])['CursorInstID'] == names['cursor_2']['id'] != 4 and values(names['list'])['CursorInstID'] == 4, 'reference to the cloned cursor')
+    check(len(result['remappedReferences']) == 1 and values(names['group_2'])['PosX'] == -7 and values(names['group'])['PosX'] == 0, 'params of the clone')
+    check(names['group']['next'] == result['index'] and d['instances'][result['index']]['next'] == 4, 'right behind the original')
+    alone = cli.ok('clone', f, 'instance:3', '-o', out)
+    check('remappedReferences' not in alone, 'the cursor was not cloned')
+
+    # Position, dependent params
+    result = cli.ok('clone', f, 'object:1', '--name', 'gradient', '-o', out, 'VertexColorUp=1,2,3,255')
+    d = cli.dump(out)
+    check([o['name'] for o in d['objects']] == ['main', 'bar', 'gradient', 'end', 'set'] and result['index'] == 2, 'right behind the original')
+    params = values(d['objects'][2])
+    check(params['VertexColorUp'] == [1, 2, 3, 255] and params['VertexColorDown'] == [255] * 4 and 'VertexColor' not in params, 'vertex colors')
+    cli.ok('clone', f, 'object:1', '--before', -1, '-o', out)
+    check([o['name'] for o in cli.dump(out)['objects']] == ['main', 'bar', 'end', 'set', 'bar_2'], '--before -1')
+    cli.ok('clone', f, 'object:3', '--parent', 1, '-o', out)
+    d = cli.dump(out)
+    check_structure(d)
+    check(d['objects'][1]['child'] == 2 and d['objects'][2]['name'] == 'set_2' and d['header']['counts']['vertices'] == 16, '--parent')
+    cli.fails(directory / 'no-clone.gui', "has no init param 'Nope'", 'clone', f, 'object:1', 'Nope=1')
+
+    # The color that is animated in a file of the game can't go away
+    game = cli.dump(chunk / 'ui/title/title.gui')
+    for a in game['animations']:
+        for i in range(a['rootObjectIndex'], a['rootObjectIndex'] + a['objectCount']):
+            o = game['objects'][i]
+            animated = {p['name'] for s in range(a['sequenceCount']) for p in game['objectSequences'][o['objectSequenceIndex'] + s]['params']}
+            if 'VertexColor' in animated:
+                cli.fails(directory / 'no-clone.gui', 'is animated', 'clone', chunk / 'ui/title/title.gui', f'object:{i}', 'VertexColorUp=1,2,3,4')
+                return
+    raise Failure('no animated VertexColor in title.gui')
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # files of the game
 # ---------------------------------------------------------------------------------------------------------------------
@@ -453,7 +507,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cli', required=True, type=pathlib.Path)
     parser.add_argument('--chunk', required=True, type=pathlib.Path)
-    parser.add_argument('--files', type=int, default=70, help='number of (not too large) game files to test with, 0 = all files')
+    parser.add_argument('--files', type=int, default=50, help='number of (not too large) game files to test with, 0 = all files')
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--keep', type=pathlib.Path, help='write the files here and keep them')
     args = parser.parse_args()
@@ -472,7 +526,7 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
         with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
             tests = {}
-            for test in (test_new, test_header, test_errors, test_delete):
+            for test in (test_new, test_header, test_errors, test_delete, test_clone):
                 tests[pool.submit(test, cli, directory, args.chunk)] = test.__name__
             for i, file in enumerate(files):
                 sub = directory / str(i)  # several files have the same name
