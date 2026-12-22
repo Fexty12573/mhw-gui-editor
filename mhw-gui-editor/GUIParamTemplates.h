@@ -55,6 +55,9 @@ constexpr GUIParamTemplate vector(const char* name, f32 x, f32 y, f32 z, f32 w) 
 // All params a type can have, in the order the files have them. Nothing if the game's files have no object / instance of that type.
 [[nodiscard]] std::optional<std::span<const GUIParamTemplate>> get_param_templates(ObjectType type);
 
+// The types get_param_templates() knows
+[[nodiscard]] std::span<const ObjectType> get_template_types();
+
 [[nodiscard]] GUIInitParam make_init_param(const GUIParamTemplate& t);
 
 // The init params of a new object / instance: the defaults, variant 0 of the vertex / text colors

@@ -19,6 +19,11 @@ struct Command {
 [[nodiscard]] Command make_set_command();
 [[nodiscard]] Command make_animate_command();
 [[nodiscard]] Command make_sequence_command();
+[[nodiscard]] Command make_new_command();
+[[nodiscard]] Command make_add_command();
+[[nodiscard]] Command make_clone_command();
+[[nodiscard]] Command make_delete_command();
+[[nodiscard]] Command make_header_command();
 [[nodiscard]] Command make_roundtrip_command();
 [[nodiscard]] Command make_validate_command();
 

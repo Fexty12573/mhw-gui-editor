@@ -117,7 +117,9 @@
     <ClCompile Include="..\mhw-gui-editor\GUIObject.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIObjectSequence.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIParam.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIPlayback.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIPreview.cpp" />
+    <ClCompile Include="..\mhw-gui-editor\GUIPreviewLibrary.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUIResource.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUISequence.cpp" />
     <ClCompile Include="..\mhw-gui-editor\GUITexture.cpp" />
@@ -142,6 +144,12 @@
     <ClCompile Include="CmdSet.cpp" />
     <ClCompile Include="CmdAnimate.cpp" />
     <ClCompile Include="Edit.cpp" />
+    <ClCompile Include="CmdNew.cpp" />
+    <ClCompile Include="CmdAdd.cpp" />
+    <ClCompile Include="CmdClone.cpp" />
+    <ClCompile Include="CmdDelete.cpp" />
+    <ClCompile Include="Structure.cpp" />
+    <ClCompile Include="TextureFile.cpp" />
     <ClCompile Include="CmdValidate.cpp" />
     <ClCompile Include="Validate.cpp" />
     <ClCompile Include="ValidateLayout.cpp" />
@@ -155,6 +163,8 @@
     <ClInclude Include="Edit.h" />
     <ClInclude Include="Offscreen.h" />
     <ClInclude Include="Commands.h" />
+    <ClInclude Include="Structure.h" />
+    <ClInclude Include="TextureFile.h" />
     <ClInclude Include="Validate.h" />
     <ClInclude Include="ReferenceScan.h" />
     <ClInclude Include="ParamSchema.h" />

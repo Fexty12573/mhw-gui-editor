@@ -37,6 +37,11 @@ int main(int argc, char** argv) {
     add("set", cli::make_set_command());
     add("animate", cli::make_animate_command());
     add("sequence", cli::make_sequence_command());
+    add("new", cli::make_new_command());
+    add("add", cli::make_add_command());
+    add("clone", cli::make_clone_command());
+    add("delete", cli::make_delete_command());
+    add("header", cli::make_header_command());
     add("roundtrip", cli::make_roundtrip_command());
     add("validate", cli::make_validate_command());
 
