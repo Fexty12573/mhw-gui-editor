@@ -138,11 +138,14 @@
     <ClCompile Include="CmdDump.cpp" />
     <ClCompile Include="CmdRender.cpp" />
     <ClCompile Include="CmdSet.cpp" />
+    <ClCompile Include="CmdCopy.cpp" />
+    <ClCompile Include="References.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Common.h" />
     <ClInclude Include="Json.h" />
     <ClInclude Include="Values.h" />
+    <ClInclude Include="References.h" />
     <ClInclude Include="Offscreen.h" />
     <ClInclude Include="Commands.h" />
   </ItemGroup>

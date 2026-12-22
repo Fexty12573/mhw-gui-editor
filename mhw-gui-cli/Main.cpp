@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
     add("dump", cli::make_dump_command());
     add("render", cli::make_render_command());
     add("set", cli::make_set_command());
+    add("copy", cli::make_copy_command());
     add("roundtrip", cli::make_roundtrip_command());
 
     try {
