@@ -14,6 +14,7 @@ render     renders the preview of an animation to a PNG (no window, GPU or WARP)
 set        changes params, names, lengths, paths, keys, texture set quads, ... of the entries of a file and saves it
 animate    creates, replaces or removes the key frames of a param in a sequence or flow
 sequence   adds a sequence to an animation or removes one
+copy       puts an object / animation / instance of one file into another one, with everything it refers to
 new        creates a file with the least that a file needs
 add        adds an object, animation, instance, texture, resource, general resource or flow
 clone      duplicates an object, animation or instance with everything that belongs to it
@@ -209,6 +210,59 @@ sequence title.gui --animation title_back --add TEST --copy DISP_IN -o out.gui
   so the indices of the sequences and object sequences behind the new ones change**, take new ones from the result or `dump`.
 - `--remove` warns if instances or flows of the file refer to the sequence (`references`). The game's code can refer to it as well,
   that can't be seen in the file. The last sequence of an animation can't be removed. MHGU files are refused.
+
+## copy
+```
+copy <source.gui> <part>... --into <target.gui> (-o <out.gui> | --in-place | --dry-run)
+     [--parent INDEX] [--before INDEX] [--name NAME] [--no-animations] [--add-sequences] [--add-flows] [--no-dedupe]
+part = object:<index> | animation:<id or name> | instance:<index or name>
+```
+Copies parts of a file, with all their children, into another file or the same one. The source is only read; `-o`, `--in-place` and
+`--dry-run` are about the target. Everything the parts refer to comes along: textures, GUI resources, general resources, font
+filters and the animations they play (with what those play, and so on). If the target has an equal entry, that one is used, so
+copying the same thing twice adds nothing twice. The references are changed to the new IDs, in init params, object sequences,
+key frames and extend data.
+```
+mhw-gui-cli copy corpus/ui/title/title.gui animation:title --into my.gui -o my2.gui
+mhw-gui-cli copy corpus/ui/title/title.gui object:3 --into my.gui --parent 1 --add-sequences -o my2.gui
+mhw-gui-cli copy corpus/ui/title/title.gui instance:a_title --into my.gui --parent 0 --name a_logo --in-place
+```
+- `--parent` is the object / instance **of the target** that gets the copies as its last children, `--before` puts them in front of
+  one of its children (and is enough on its own). Objects need one of the two. Instances without them become another root instance.
+  Objects and instances can't be mixed in one call, animations go with both. The root object of an animation can't be copied, copy
+  the animation. Several parts in one call know each other: an instance plays the copy of an animation that is given as well.
+- **IDs and names** are kept if they are free. Else the ID is a new one and the name gets `_2`, `_3`, ... (names of animations,
+  instances and textures are unique in the game's files), or `--name`, if exactly one part is copied. Instances nearly always get a new ID, the
+  table is sorted by it. An animation that is given as a part is always copied, one that only comes along isn't if the target has an
+  identical one.
+- **Objects** in an animation with other sequences: the sequences are matched by name. What the copied objects do in a sequence that
+  the animation doesn't have is dropped with a warning, `--add-sequences` adds those sequences instead (empty for the other
+  objects). In sequences that the source doesn't have the copies aren't animated.
+- **Instances**: flows are matched by name (the IDs mean nothing in another file). What the flows of the source animate on the
+  instances is dropped with a warning if the target has no such flow, `--add-flows` adds them (all instances of the target run in the
+  new flows). In flows the source doesn't know an instance runs if its parent does. References to instances that aren't copied
+  (`CursorInstID`, `GridInstID[n]`, `NextArrowInstID`, ...) go to the instance with the same name and type if the target has one, else
+  they are set to -1 (none) with a warning that has the old value.
+- `--no-animations` copies no animations except the ones given as parts. An identical one or one with the same name in the target is
+  used, otherwise the ID is kept, with a warning: until such an animation is there `validate` reports an error.
+- Errors, nothing is written: copying between a 2D and a 3D file (`attr & 2` in the header, other params and an inverted y axis),
+  putting something into an animation that it plays itself, MHGU files.
+
+The result:
+```
+parts      one entry per part: kind, index, id, oldId, name, oldName (if it was changed) and
+             objects:   animation it is in now, objects (count), changedIds {old: new}, renamed, sequences {matched, dropped, empty, added}
+             instances: instances (count), changedIds, renamed, flows {droppedParams {flow: count}, asParent [flows of the target only]}
+created    what came along: kind (texture, resource, generalResource, fontFilter, animation, flow), index, id, oldId, name / path
+reused     what the target had already, same fields, `instance` for matched instances
+changedFlows   flows that got longer because of what is animated on the copies (not there if there are none)
+warnings   what was dropped, or kept although it doesn't refer to the right thing. **Read them.**
+```
+All indices are the ones of the written file. Fonts, `FontStyleId` and font filters from 0x01000000 on are the game's own and valid in
+every file. A copy into a sound file is sound, too (`validate` has nothing to say that it doesn't say about the source or the target,
+except with `--no-animations`). Object IDs in instances (`MsgNumObjID`, `CursorID`, ...) stay right because animations are copied with their object IDs.
+
+MHGU: not supported, the writer loses content of these files.
 
 ## Creating and restructuring files: new, add, clone, delete, header
 All of them take `-o out.gui | --in-place | --dry-run` (and `--no-dedupe`), print JSON and write nothing if there is an error.
@@ -458,10 +512,12 @@ The checks, with how often they strike in the 303 files of the game (`--chunk` g
   draws into ImGui's background draw list and the result is read back and written with stb_image_write).
 - The preview itself lives in `mhw-gui-editor/GUIPreview.cpp` (`GUIPreviewRenderer`). The editor's Preview window and the CLI call
   the same code, so a rendering fix shows up in both.
+- `References.h` is the list of all values that are IDs of other entries (with how sure that is) and finds, resolves and replaces them.
 - What the commands above build on: `GUIFileEdit.cpp` (extract / insert / erase whole trees), `Structure.cpp` (names, IDs, dangling
   references, dependent params) and the generated `GUIParamTemplatesData.cpp`. `python mhw-gui-editor/data/generate_param_templates.py
   <chunk>` regenerates it and checks the rules against all files.
-- Tests: `python mhw-gui-cli/tests/test_structure.py --cli <exe> --chunk <chunk>` (`--files 0` for all files of the game).
+- Tests: `python mhw-gui-cli/tests/test_structure.py --cli <exe> --chunk <chunk>` (`--files 0` for all files of the game), `test_copy.py`
+  (same arguments, `--count` / `--renders` / `--seed` for more random copies).
 - `validate`: `ValidateLayout.cpp` checks the raw bytes before anything is parsed, `Validate.cpp` the content of a loaded `GUIFile`
   (`check_content()`, also usable after an edit in memory) and has the table of all checks. `ReferenceScan.cpp` knows what refers to
   what by ID, `ParamSchema.cpp` types and enum ranges by param name. `tests/test_validate.py` breaks a real file for every check.

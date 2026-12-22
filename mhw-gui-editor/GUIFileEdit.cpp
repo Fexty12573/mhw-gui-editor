@@ -23,6 +23,7 @@
 //    were added to the format later), the params of a flow process by instance index and name.
 //  - The execution params are the last params of the file, one per instance (in no particular order) from
 //    header.instanceParamEntryStartIndex on. They have one key per PROCESS flow, Frame = flow ID, ascending.
+//  - The instances are sorted by ID (MHW).
 //  - TotalFrameCount of a flow process is the last key frame of its params (MHW).
 //  - header.instanceID / flowID are greater than every instance / flow ID (the next ID to hand out).
 //  - The vertices of a cGUIObjTextureSet are its own: DataNum * 6 - 2 pairs of vector4 from VertexIndex (in pairs) on.
@@ -1072,8 +1073,9 @@ GUIInsertResult GUIFile::insert_instance_tree(s32 parent, s32 before, const GUII
         used_ids.insert(i.ID);
     }
 
+    // The table is sorted by ID in all files of the game, new instances are at its end
     auto instance = data.Instance;
-    if (instance.ID == 0 || instance.ID == NONE || used_ids.contains(instance.ID)) {
+    if (instance.ID == 0 || instance.ID == NONE || (!used_ids.empty() && instance.ID <= *used_ids.rbegin())) {
         instance.ID = std::max(m_instance_id, used_ids.empty() ? 1 : *used_ids.rbegin() + 1);
     }
 
