@@ -1,11 +1,12 @@
 #pragma once
 
 #include <filesystem>
-#include <fstream>
+#include <ios>
 #include <string>
 #include <span>
+#include <vector>
 
-
+// Collects everything in memory. Nothing is written until finish(), so an error on the way leaves an existing file as it is.
 class BinaryWriter {
     static constexpr std::streamoff End = -1;
     static constexpr std::streamoff Begin = 0;
@@ -16,7 +17,7 @@ public:
 
     template<typename T>
     void write(T v) {
-        m_file.write(reinterpret_cast<const char*>(&v), sizeof(T));
+        write_raw(&v, sizeof(T));
     }
 
     template<typename T>
@@ -36,7 +37,7 @@ public:
 
     template<typename T>
     void write(std::span<const T> data) {
-        m_file.write(reinterpret_cast<const char*>(data.data()), data.size_bytes());
+        write_raw(data.data(), data.size_bytes());
     }
 
     void pad_to(s32 bytes) {
@@ -55,10 +56,16 @@ public:
     void seek_relative(std::streamoff offset);
     [[nodiscard]] std::streampos tell();
     [[nodiscard]] u32 tell32();
-    [[nodiscard]] size_t size() noexcept;
+    [[nodiscard]] size_t size() const noexcept;
+
+    // Writes the file, replacing an existing one only after everything is on the disk. Throws if that fails.
+    void finish();
 
 private:
-    std::ofstream m_file;
-    
+    void write_raw(const void* data, size_t size);
+
+    std::filesystem::path m_path;
+    std::vector<char> m_data;
+    size_t m_position = 0;
 };
 

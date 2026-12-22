@@ -69,6 +69,7 @@ public:
 	void render_preview();
 
 private:
+	bool write_file(const std::filesystem::path& path);
 	void render_animation(GUIAnimation& anim);
     void render_texture_preview(const GUIInitParam* texture, const GUIInitParam* rect, const GUIInitParam* size,
 	    const GUIInitParam* sampler, const GUIInitParam* vertexColor);
