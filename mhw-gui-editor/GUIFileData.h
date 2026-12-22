@@ -23,6 +23,12 @@ struct GUIParamData {
 	std::vector<GUIKey> Keys;	// one per value of Param
 };
 
+// A quad of a cGUIObjTextureSet. Y points down in both rects (also in 3D files, whose vertices have it pointing up).
+struct GUIQuad {
+	GUIRect Position;	// relative to the object
+	GUIRect Texel;		// centers of the outermost texels, so the pixels x .. x + w are Left = x + 0.5, Right = x + w - 0.5
+};
+
 struct GUIObjectSequenceData {
 	GUIObjectSequence Sequence;
 	std::vector<GUIInitParam> InitParams;

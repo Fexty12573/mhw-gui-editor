@@ -142,6 +142,8 @@
     <ClCompile Include="CmdDump.cpp" />
     <ClCompile Include="CmdRender.cpp" />
     <ClCompile Include="CmdSet.cpp" />
+    <ClCompile Include="CmdAnimate.cpp" />
+    <ClCompile Include="Edit.cpp" />
     <ClCompile Include="CmdNew.cpp" />
     <ClCompile Include="CmdAdd.cpp" />
     <ClCompile Include="CmdClone.cpp" />
@@ -158,6 +160,7 @@
     <ClInclude Include="Common.h" />
     <ClInclude Include="Json.h" />
     <ClInclude Include="Values.h" />
+    <ClInclude Include="Edit.h" />
     <ClInclude Include="Offscreen.h" />
     <ClInclude Include="Commands.h" />
     <ClInclude Include="Structure.h" />

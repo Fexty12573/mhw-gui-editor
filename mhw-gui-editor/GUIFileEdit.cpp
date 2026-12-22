@@ -19,6 +19,8 @@
 //    object (object sequences) or instance (flow processes, execution params) it animates.
 //  - Object.AnimateParamNum is the sum of ParamNum of the object's sequences, the Use flag of an init param of an object is set
 //    exactly if one of them overrides it (param or init param with the same name). All other init params have Use = 0.
+//  - The sequences of an animation are sorted by ID, the init params and params of an entry by name (apart from init params that
+//    were added to the format later), the params of a flow process by instance index and name.
 //  - The execution params are the last params of the file, one per instance (in no particular order) from
 //    header.instanceParamEntryStartIndex on. They have one key per PROCESS flow, Frame = flow ID, ascending.
 //  - TotalFrameCount of a flow process is the last key frame of its params (MHW).
@@ -801,6 +803,184 @@ void GUIFile::erase_animation_tree(u32 animation_index) {
     for (auto& a : m_animations) shift(a.SequenceIndex);
 
     update_indices();
+}
+
+u32 GUIFile::add_animation_sequence(u32 animation_index, const GUISequence& sequence, s32 copy_from) {
+    check_index(animation_index, m_animations.size(), "animation");
+
+    const auto anim = m_animations[animation_index];
+    const auto first = m_sequences.begin() + anim.SequenceIndex;
+    if (copy_from >= 0) {
+        check_index(copy_from, anim.SequenceNum, "sequence in the animation");
+    }
+
+    if (std::any_of(first, first + anim.SequenceNum, [&](const GUISequence& s) { return s.ID == sequence.ID; })) {
+        throw std::runtime_error("Animation '" + anim.Name + "' already has a sequence with the ID " + std::to_string(sequence.ID));
+    }
+
+    if (anim.SequenceNum == UINT16_MAX) {
+        throw std::runtime_error("The animation has too many sequences (65535)");
+    }
+
+    const auto position = static_cast<u32>(std::find_if(first, first + anim.SequenceNum, [&](const GUISequence& s) { return s.ID > sequence.ID; }) - first);
+
+    // Everything that starts at the new entry moves, except for the ranges the entry is added to
+    const Shift shift_sequences(anim.SequenceIndex + position, 0, 1);
+    splice(m_sequences, anim.SequenceIndex + position, 0, { sequence });
+    for (auto& a : m_animations) shift_sequences(a.SequenceIndex);
+    m_animations[animation_index].SequenceIndex = anim.SequenceIndex;
+    m_animations[animation_index].SequenceNum = static_cast<u16>(anim.SequenceNum + 1);
+
+    for (u32 i = 0; i < anim.ObjectNum; ++i) {
+        const auto object_index = anim.RootObjectIndex + i;
+        const auto start = m_objects.at(object_index).ObjectSequenceIndex;
+
+        GUIObjectSequence added{};
+        std::vector<GUIInitParam> init_params;
+        std::vector<GUIParamData> params;
+        if (copy_from >= 0) {
+            const auto& source = m_obj_sequences.at(start + copy_from);
+            added = source;
+
+            const auto source_init_params = get_init_params(source);
+            init_params.assign(source_init_params.begin(), source_init_params.end());
+            for (u32 p = 0; p < source.ParamNum; ++p) {
+                params.push_back(extract_param(source.ParamIndex + p));
+            }
+        }
+
+        // The data is stored behind the data of the object sequence in front of the new one
+        added.InitParamNum = added.ParamNum = 0;
+        added.InitParamIndex = added.ParamIndex = 0;
+        if (start + position > 0) {
+            const auto& previous = m_obj_sequences.at(start + position - 1);
+            added.InitParamIndex = previous.InitParamIndex + previous.InitParamNum;
+            added.ParamIndex = previous.ParamIndex + previous.ParamNum;
+        }
+
+        splice_object_sequences(start + position, 0, { added });
+        m_objects[object_index].ObjectSequenceIndex = start;
+
+        splice_init_params(m_obj_sequences[start + position], 0, 0, std::move(init_params));
+        splice_params(m_obj_sequences[start + position], 0, 0, std::move(params));
+        update_animated_params(object_index);
+    }
+
+    update_indices();
+    return anim.SequenceIndex + position;
+}
+
+void GUIFile::erase_animation_sequence(u32 animation_index, u32 position) {
+    check_index(animation_index, m_animations.size(), "animation");
+
+    const auto anim = m_animations[animation_index];
+    check_index(position, anim.SequenceNum, "sequence in the animation");
+    if (anim.SequenceNum == 1) {
+        throw std::runtime_error("It is the only sequence of animation '" + anim.Name + "', an animation needs one");
+    }
+
+    m_animations[animation_index].SequenceNum = static_cast<u16>(anim.SequenceNum - 1);
+    for (u32 i = 0; i < anim.ObjectNum; ++i) {
+        const auto object_index = anim.RootObjectIndex + i;
+        const auto index = m_objects.at(object_index).ObjectSequenceIndex + position;
+
+        auto& sequence = m_obj_sequences.at(index);
+        splice_params(sequence, 0, sequence.ParamNum, {});
+        splice_init_params(sequence, 0, sequence.InitParamNum, {});
+        splice_object_sequences(index, 1, {});
+        update_animated_params(object_index);
+    }
+
+    splice(m_sequences, anim.SequenceIndex + position, 1, {});
+    const Shift shift(anim.SequenceIndex + position, 1, 0);
+    for (auto& a : m_animations) shift(a.SequenceIndex);
+
+    update_indices();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Quads of the texture sets
+//
+// Each quad has 4 vertices (left top, right top, left bottom, right bottom), a vertex is 2 vector4: the position (x, y, 0, 0) and
+// (texel x, texel y, corner x 0 / 1, corner y 0 / 1). The quads are one triangle strip, joined by a copy of the last vertex of a
+// quad and one of the first vertex of the next. The extend data has the position rects once more.
+// ---------------------------------------------------------------------------------------------------------------------
+
+std::vector<GUIQuad> GUIFile::get_quads(u32 object_index) const {
+    check_index(object_index, m_objects.size(), "object");
+
+    const auto& object = m_objects[object_index];
+    if (is_mhgu() || object.Type != ObjectType::cGUIObjTextureSet) {
+        throw std::runtime_error("Object " + std::to_string(object_index) + (is_mhgu() ? ": the vertices of MHGU files are not supported" : " is not a cGUIObjTextureSet, it has no quads"));
+    }
+
+    const auto first = static_cast<size_t>(object.ExtendData.TextureSet.VertexIndex) * 2;
+    if (first + vertex_count(object) * 2 > m_vertices.size()) {
+        throw std::runtime_error("The vertices of object " + std::to_string(object_index) + " are out of range (corrupt file?)");
+    }
+
+    std::vector<GUIQuad> quads;
+    for (const auto& rect : object.ExtendData.get_quad_rects()) {
+        const auto vertex = first + quads.size() * 12;
+        const auto& left_top = m_vertices[vertex + 1].V;
+        const auto& right_bottom = m_vertices[vertex + 7].V;
+        quads.push_back({ rect, { left_top.x, left_top.y, right_bottom.x, right_bottom.y } });
+    }
+
+    return quads;
+}
+
+void GUIFile::set_quads(u32 object_index, const std::vector<GUIQuad>& quads) {
+    (void)get_quads(object_index); // throws if the object has none
+
+    std::vector<GUIRect> rects;
+    std::vector<GUIVertex> vertices;
+    for (const auto& [position, texel] : quads) {
+        rects.push_back(position);
+
+        const auto top = is_3d() ? -position.Top : position.Top;
+        const auto bottom = is_3d() ? -position.Bottom : position.Bottom;
+        const std::vector<GUIVertex> corners = {
+            { { position.Left, top, 0.0f, 0.0f } }, { { texel.Left, texel.Top, 0.0f, 0.0f } },
+            { { position.Right, top, 0.0f, 0.0f } }, { { texel.Right, texel.Top, 1.0f, 0.0f } },
+            { { position.Left, bottom, 0.0f, 0.0f } }, { { texel.Left, texel.Bottom, 0.0f, 1.0f } },
+            { { position.Right, bottom, 0.0f, 0.0f } }, { { texel.Right, texel.Bottom, 1.0f, 1.0f } },
+        };
+
+        if (!vertices.empty()) {
+            const std::vector<GUIVertex> last(vertices.end() - 2, vertices.end());
+            vertices.insert(vertices.end(), last.begin(), last.end());
+            vertices.insert(vertices.end(), corners.begin(), corners.begin() + 2);
+        }
+
+        vertices.insert(vertices.end(), corners.begin(), corners.end());
+    }
+
+    const auto old_count = static_cast<u32>(vertex_count(m_objects[object_index]));
+    const auto new_count = static_cast<u32>(vertices.size() / 2);
+    auto start = m_objects[object_index].ExtendData.TextureSet.VertexIndex;
+    if (old_count == 0) {
+        // Behind the set in front of it. Sets without quads have VertexIndex 0.
+        start = 0;
+        for (u32 i = 0; i < object_index; ++i) {
+            if (const auto count = vertex_count(m_objects[i]); count > 0) {
+                start = m_objects[i].ExtendData.TextureSet.VertexIndex + static_cast<u32>(count);
+            }
+        }
+    }
+
+    splice(m_vertices, start * 2, old_count * 2, std::move(vertices));
+
+    const Shift shift(start, old_count, new_count);
+    for (auto& o : m_objects) {
+        if (vertex_count(o) > 0) {
+            shift(o.ExtendData.TextureSet.VertexIndex);
+        }
+    }
+
+    auto& extend = m_objects[object_index].ExtendData;
+    extend.set_quad_rects(rects);
+    extend.TextureSet.VertexIndex = new_count > 0 ? start : 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

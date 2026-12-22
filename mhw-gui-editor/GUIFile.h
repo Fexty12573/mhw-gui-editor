@@ -123,6 +123,18 @@ public:
 	void erase_animation_tree(u32 animation_index);
 	void erase_instance_tree(u32 instance_index);
 
+	// Adds a sequence to an animation, i.e. to the sequence table and one object sequence to every object of the animation. They are
+	// empty or copies of the ones of the sequence at `copy_from` (its position in the animation, not in the table).
+	// The sequences of an animation are sorted by ID, that decides about the position. Returns the index in the sequence table.
+	u32 add_animation_sequence(u32 animation_index, const GUISequence& sequence, s32 copy_from = -1);
+	// `position` is the one in the animation. The last sequence of an animation can't be removed.
+	void erase_animation_sequence(u32 animation_index, u32 position);
+
+	// The quads of a cGUIObjTextureSet. Setting them keeps vertices, extend data and the vertex index of the other sets in sync.
+	// Not for MHGU files.
+	[[nodiscard]] std::vector<GUIQuad> get_quads(u32 object_index) const;
+	void set_quads(u32 object_index, const std::vector<GUIQuad>& quads);
+
 	// Sets TotalFrameCount of the flow processes to the last key frame of their params. insert_instance_tree() / erase_instance_tree()
 	// do it on their own, call it after splice_params() / set_keys() on a flow process.
 	void update_flow_frame_counts();

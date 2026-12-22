@@ -56,6 +56,16 @@ json value_to_json(const GUIParam& param, size_t index) {
     }, param.Values);
 }
 
+} // namespace
+
+json rect_to_json(const GUIRect& rect) {
+    return json::array({ float_to_json(rect.Left), float_to_json(rect.Top), float_to_json(rect.Right), float_to_json(rect.Bottom) });
+}
+
+json quad_to_json(const GUIQuad& quad) {
+    return { { "position", rect_to_json(quad.Position) }, { "texel", rect_to_json(quad.Texel) } };
+}
+
 json param_to_json(const GUIFile& file, const GUIParam& param) {
     json j = {
         { "index", param.Index },
@@ -73,10 +83,11 @@ json param_to_json(const GUIFile& file, const GUIParam& param) {
             const auto& k = file.keys()[key_index];
             const auto mode = static_cast<KeyMode>(k.Data.Bitfield.Mode_);
 
+            key["index"] = key_index;
             key["frame"] = k.Data.Bitfield.Frame;
             key["mode"] = enum_to_string(mode);
 
-            if (mode == KeyMode::HERMITE_0 || mode == KeyMode::HERMITE2) {
+            if (k.CurveOffset != 0) {
                 json points = json::array();
                 for (int p = 0; p < k.Curve.effective_point_count(); ++p) {
                     points.push_back(json::array({ float_to_json(k.Curve.x[p]), float_to_json(k.Curve.y[p]) }));
@@ -92,6 +103,8 @@ json param_to_json(const GUIFile& file, const GUIParam& param) {
     j["keys"] = std::move(keys);
     return j;
 }
+
+namespace {
 
 json object_sequence_to_json(const GUIFile& file, const GUIObjectSequence& seq) {
     json params = json::array();
@@ -109,7 +122,7 @@ json object_sequence_to_json(const GUIFile& file, const GUIObjectSequence& seq) 
     };
 }
 
-json extend_data_to_json(const GUIObject& obj) {
+json extend_data_to_json(const GUIFile& file, const GUIObject& obj) {
     if (obj.ExtendDataOffset == -1) {
         return nullptr;
     }
@@ -120,11 +133,23 @@ json extend_data_to_json(const GUIObject& obj) {
             { "guiResourceId", obj.ExtendData.ChildAnimationRoot.GUIResourceId },
             { "animationId", obj.ExtendData.ChildAnimationRoot.AnimationId },
         };
-    case ObjectType::cGUIObjTextureSet:
-        return {
+    case ObjectType::cGUIObjTextureSet: {
+        json j = {
             { "dataNum", obj.ExtendData.TextureSet.DataNum },
             { "vertexIndex", obj.ExtendData.TextureSet.VertexIndex },
         };
+
+        if (!file.is_mhgu()) {
+            json quads = json::array();
+            for (const auto& quad : file.get_quads(obj.Index)) {
+                quads.push_back(quad_to_json(quad));
+            }
+
+            j["quads"] = std::move(quads);
+        }
+
+        return j;
+    }
     default:
         return nullptr;
     }
@@ -142,7 +167,7 @@ json object_to_json(const GUIFile& file, const GUIObject& obj) {
         { "initParams", init_params_to_json(file, obj.InitParamIndex, obj.InitParamNum) },
     };
 
-    if (auto extend = extend_data_to_json(obj); !extend.is_null()) {
+    if (auto extend = extend_data_to_json(file, obj); !extend.is_null()) {
         j["extendData"] = std::move(extend);
     }
 
@@ -540,6 +565,11 @@ json dump_file(const GUIFile& file, const DumpOptions& options, const Settings& 
     if (wants("flow-processes")) {
         json list = json::array();
         for (const auto& process : file.flow_processes()) {
+            json params = json::array(); // they animate instances, parentId is the instance ID
+            for (size_t i = 0; i < process.ParamNum && process.ParamIndex + i < file.params().size(); ++i) {
+                params.push_back(param_to_json(file, file.params()[process.ParamIndex + i]));
+            }
+
             list.push_back({
                 { "isLoop", process.LoopData.IsLoop != 0 },
                 { "loopStart", process.LoopData.LoopStart },
@@ -551,6 +581,7 @@ json dump_file(const GUIFile& file, const DumpOptions& options, const Settings& 
                 { "endConditionParam", process.EndConditionParam },
                 { "flowIndex", process.FlowIndex },
                 { "actionIndex", process.ActionIndex },
+                { "params", std::move(params) },
             });
         }
 
