@@ -33,6 +33,10 @@ class GUIFile {
 public:
 	GUIFile();
 
+	// An empty MHW file: no animations or instances, only the START and END_0 flow. It takes a PROCESS flow, an animation and a root
+	// instance to show something.
+	[[nodiscard]] static std::unique_ptr<GUIFile> create(u32 width, u32 height, bool is_3d);
+
 	void load_from(BinaryReader& stream);
     void load_resources(
 		const std::string& chunk_path, 
@@ -53,6 +57,10 @@ public:
 
 	Version get_version() const { return static_cast<Version>(m_header.guiVersion); }
     bool is_mhgu() const { return get_version() == Version::MHGU; }
+
+	// Objects / instances of files with this bit in header.attr have 3D rotations, see GUIParamTemplates.h (MHW only)
+	static constexpr u32 ATTR_3D = 2;
+	bool is_3d() const { return !is_mhgu() && (m_attr & ATTR_3D) != 0; }
 
     void insert_animation(GUIAnimation anim, s32 index = -1, bool update_indices = true);
     void insert_sequence(GUISequence seq, s32 index = -1, bool update_indices = true);
@@ -118,6 +126,15 @@ public:
 	// Sets TotalFrameCount of the flow processes to the last key frame of their params. insert_instance_tree() / erase_instance_tree()
 	// do it on their own, call it after splice_params() / set_keys() on a flow process.
 	void update_flow_frame_counts();
+
+	// Adds a PROCESS flow with its (still empty) flow process, `runs` is its value in the execution params of the instances.
+	// The ID is replaced if it is taken. Returns the index of the flow.
+	u32 insert_process_flow(GUIFlow flow, GUIFlowProcess process, bool runs = true);
+	// A file with instances has to keep one PROCESS flow
+	void erase_process_flow(u32 flow_index);
+
+	void set_view_size(u32 width, u32 height);
+	void set_start_instance(u32 instance_index); // has to be a root instance
 
 	// Position of the animation an object belongs to, -1 if there is none
 	[[nodiscard]] s32 find_object_animation(u32 object_index) const;
