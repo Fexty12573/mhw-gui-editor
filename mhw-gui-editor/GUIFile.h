@@ -178,6 +178,9 @@ public:
 	[[nodiscard]] u32 get_attr() const { return m_attr; }
 	[[nodiscard]] time_t get_revision_time() const { return m_revision_time; }
 	[[nodiscard]] u32 get_start_instance_index() const { return m_start_instance_index; }
+	[[nodiscard]] u32 get_start_flow_index() const { return static_cast<u32>(is_mhgu() ? m_header_mhgu.startFlowIndex : m_header.startFlowIndex); }
+	[[nodiscard]] u32 get_next_instance_id() const { return m_instance_id; } // the IDs the next new instance / flow gets
+	[[nodiscard]] u32 get_next_flow_id() const { return m_flow_id; }
 
 	[[nodiscard]] const std::vector<GUIAnimation>& animations() const { return m_animations; }
 	[[nodiscard]] std::vector<GUIAnimation>& animations() { return m_animations; }

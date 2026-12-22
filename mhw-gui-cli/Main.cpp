@@ -38,6 +38,7 @@ int main(int argc, char** argv) {
     add("animate", cli::make_animate_command());
     add("sequence", cli::make_sequence_command());
     add("roundtrip", cli::make_roundtrip_command());
+    add("validate", cli::make_validate_command());
 
     try {
         program.parse_args(argc, argv);

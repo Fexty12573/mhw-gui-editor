@@ -142,6 +142,11 @@
     <ClCompile Include="CmdSet.cpp" />
     <ClCompile Include="CmdAnimate.cpp" />
     <ClCompile Include="Edit.cpp" />
+    <ClCompile Include="CmdValidate.cpp" />
+    <ClCompile Include="Validate.cpp" />
+    <ClCompile Include="ValidateLayout.cpp" />
+    <ClCompile Include="ReferenceScan.cpp" />
+    <ClCompile Include="ParamSchema.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Common.h" />
@@ -150,6 +155,9 @@
     <ClInclude Include="Edit.h" />
     <ClInclude Include="Offscreen.h" />
     <ClInclude Include="Commands.h" />
+    <ClInclude Include="Validate.h" />
+    <ClInclude Include="ReferenceScan.h" />
+    <ClInclude Include="ParamSchema.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
