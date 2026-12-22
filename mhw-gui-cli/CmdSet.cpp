@@ -794,7 +794,7 @@ void assign(Edit& edit, const Assignment& a) {
         }
 
         throw std::runtime_error(a.Text + ": " + a.Kind + " " + std::to_string(a.Index) + " has no init param '" + a.Param +
-            "' (see --add). It has: " + names);
+            "' (see --add). It has: " + (names.empty() ? "none" : names));
     }
 
     const auto old_value = init_param_value_to_json(*it);

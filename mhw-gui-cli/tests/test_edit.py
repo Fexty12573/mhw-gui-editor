@@ -194,6 +194,8 @@ class Tester:
                 self.counts["new flow keys"] += 1
 
     def test_sequences(self):
+        if not self.base["animations"]:  # a few files have none
+            return
         anim = self.pick(self.base["animations"])[0]
         select = ["--animation", anim["id"]]
         name = "TEST_SEQUENCE"
@@ -355,6 +357,8 @@ class Tester:
                 self.same("key moved and restored", dump)
 
     def test_errors(self):
+        if not self.base["objects"]:
+            return
         count = len(self.base["objects"])
         self.fails("there are only", "set", "object:0.Name=ok", f"object:{count}.Name=x")
         self.fails("Invalid assignment", "set", "nothing:1.Name=x")
@@ -448,7 +452,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--chunk", required=True)
-    parser.add_argument("--files", type=int, default=10, help="how many random files (0 = all)")
+    parser.add_argument("--files", type=int, default=10, help="how many random files of up to 500 KB (0 = all files of any size, takes a long time)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)
     args = parser.parse_args()
@@ -458,6 +462,7 @@ def main():
         print(f"no .gui files in {args.chunk}/ui")
         return 1
     if args.files:
+        files = [f for f in files if f.stat().st_size <= 500_000]  # nearly all the time is spent on loading files
         files = random.Random(args.seed).sample(files, min(args.files, len(files)))
 
     counts, failures = Counter(), []
