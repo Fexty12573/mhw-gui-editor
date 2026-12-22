@@ -3,12 +3,14 @@
     python test_edit.py --cli <mhw-gui-cli.exe> --chunk F:/MHW/chunk [--files N] [--seed S]
 
 Every edit is written to a temporary file and compared as a dump: writing back what is there and adding + removing something
-have to give the content of the original file again, everything else may only change what it is supposed to.
+have to give the content of the original file again, everything else may only change what it is supposed to. The validate command
+must not find any problem in the written files that the original doesn't have.
 """
 import argparse
 import copy
 import json
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,8 @@ class Tester:
         self.temp = [Path(directory) / f"{abs(hash(self.path))}_{i}.gui" for i in range(2)]
         self.keys_file = self.temp[0].with_suffix(".json")
         self.base = self.dump(self.path)
+        self.written = Path(tempfile.mkdtemp(dir=directory))
+        self.edits = {}  # what was done to get the files in there, and the problems it causes on purpose
 
     def run(self, *arguments):
         return subprocess.run([self.cli, *map(str, arguments)], capture_output=True, text=True, encoding="utf-8")
@@ -47,16 +51,38 @@ class Tester:
                 del f["paramIndex"]  # the position of nothing
         return dump
 
-    def edit(self, command, *arguments, source=None, output=0):
-        """Runs an editing command, returns its result and the dump of the written file"""
+    def edit(self, command, *arguments, source=None, output=0, causes=()):
+        """Runs an editing command, returns its result and the dump of the written file. causes: problems validate may find in it"""
         out = self.temp[output]
         result = self.run(command, source or self.path, *arguments, "-o", out, "--compact")
         if result.returncode != 0:
             raise Failure(f"{command} {arguments}: {result.stderr.strip()}")
         dump = self.dump(out)
         self.check_rules(dump, f"{command} {arguments}")
+        name = f"{len(self.edits)}.gui"
+        shutil.copyfile(out, self.written / name)
+        self.edits[name] = f"{command} {arguments}", causes
         self.counts[command] += 1
         return json.loads(result.stdout), dump
+
+    def validate(self):
+        """No file that was written has more errors or warnings of a kind than the original"""
+        if not self.edits:
+            return
+        result = self.run("validate", self.path, self.written, "--compact")
+        if result.returncode not in (0, 4):
+            raise Failure(f"validate: {result.stderr.strip()}")
+        original, *files = json.loads(result.stdout)["files"]
+        if len(files) != len(self.edits):
+            raise Failure(f"validate checked {len(files)} of {len(self.edits)} files")
+        for f in files:
+            what, causes = self.edits[Path(f["file"]).name]
+            for code, count in f["codes"].items():
+                problem = next((p for p in f["problems"] if p["code"] == code), {"severity": "?"})
+                if count > original["codes"].get(code, 0) and problem["severity"] != "info" and code not in causes:
+                    raise Failure(f"validate after {what}: {code} {count} instead of {original['codes'].get(code, 0)}, {problem}")
+            self.counts["validated"] += 1
+        shutil.rmtree(self.written)
 
     def same(self, what, dump, expected=None):
         expected = expected if expected is not None else self.base
@@ -275,7 +301,7 @@ class Tester:
             animated[o["index"]] |= {p["name"] for p in own["params"] + own["initParams"]}
         for o in self.pick(o for o in self.base["objects"] if usual_order(o) and any(p["name"] == "PosZ" for p in o["initParams"]) and "PosZ" not in animated[o["index"]]):
             value = next(p["value"] for p in o["initParams"] if p["name"] == "PosZ")
-            result, _ = self.edit("set", "--remove", f"object:{o['index']}.PosZ")
+            result, _ = self.edit("set", "--remove", f"object:{o['index']}.PosZ", causes=("param-missing",))
             if "warnings" not in result:
                 raise Failure("no warning about a missing param")
             _, dump = self.edit("set", "--add", f"object:{o['index']}.PosZ={value}", source=self.temp[0], output=1)
@@ -342,7 +368,11 @@ class Tester:
             key["curve"] = [[0, 0], [0.5, 0.25], [1, 1]]
             assignments += [f"key:{key['index']}.Value=12.25", f"key:{key['index']}.Mode=HERMITE2", f"key:{key['index']}.Curve=0/0 0.5/0.25 1/1"]
 
-        _, dump = self.edit("set", *assignments)
+        if not assignments:  # there is a file that only has font filters
+            return
+
+        # The values are random, so loops can start behind the end and child animations can be nonsense
+        _, dump = self.edit("set", *assignments, causes=("loop-start", "animation-cycle", "sequence-missing", "reference-dangling"))
         self.same("fields", dump, expected)
 
         # Moving the last key of an object sequence moves its end
@@ -393,6 +423,7 @@ class Tester:
         self.test_fields()
         if errors:
             self.test_errors()
+        self.validate()
 
 
 def numbers(values):

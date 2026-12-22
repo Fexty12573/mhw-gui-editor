@@ -101,7 +101,8 @@ either does everything or nothing. The order is: `--add`, assignments, `--remove
 
 **Result.** `changes` has `target`, `param`, `type`, `old` and `new` of every change. Things that had to change along with it are
 in there too, with `"auto": true` (lengths, `InvSize`, dependent params), added / removed things have `"added"` / `"removed"`.
-Read `warnings` if it is there.
+Read `warnings` if it is there. `set` makes sure that the file stays consistent, not that the values make sense together (a loop
+that starts behind the end, a child animation that contains itself): run `validate` on the result.
 
 **Indices.** Nothing `set` does changes the index of an object, instance, sequence, key, ... Only quads and vertices move: an added
 or removed quad shifts the quads behind it and all vertices of later quads. Assignments use the indices after all `--add`,
@@ -364,4 +365,7 @@ The checks, with how often they strike in the 303 files of the game (`--chunk` g
 - `validate`: `ValidateLayout.cpp` checks the raw bytes before anything is parsed, `Validate.cpp` the content of a loaded `GUIFile`
   (`check_content()`, also usable after an edit in memory) and has the table of all checks. `ReferenceScan.cpp` knows what refers to
   what by ID, `ParamSchema.cpp` types and enum ranges by param name. `tests/test_validate.py` breaks a real file for every check.
+- `set`, `animate`, `sequence`: `CmdSet.cpp`, `CmdAnimate.cpp` and what they share in `Edit.cpp`. The tables are only changed with the
+  functions of `mhw-gui-editor/GUIFileEdit.cpp`, which keep indices and counts right. `tests/test_edit.py` runs edits on random files of
+  the game (`--files 0`: all).
 - Adding a command: write `make_x_command()` returning the argparse parser and the function to run, register it in `Main.cpp`.
