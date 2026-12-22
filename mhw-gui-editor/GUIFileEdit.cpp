@@ -21,6 +21,7 @@
 //    exactly if one of them overrides it (param or init param with the same name). All other init params have Use = 0.
 //  - The execution params are the last params of the file, one per instance (in no particular order) from
 //    header.instanceParamEntryStartIndex on. They have one key per PROCESS flow, Frame = flow ID, ascending.
+//  - TotalFrameCount of a flow process is the last key frame of its params (MHW).
 //  - header.instanceID / flowID are greater than every instance / flow ID (the next ID to hand out).
 //  - The vertices of a cGUIObjTextureSet are its own: DataNum * 6 - 2 pairs of vector4 from VertexIndex (in pairs) on.
 // The same is true for MHGU files, except for the vertices.
@@ -905,11 +906,18 @@ GUIInsertResult GUIFile::insert_instance_tree(s32 parent, s32 before, const GUII
     instance.InitParamIndex = index > 0 ? m_instances[index - 1].InitParamIndex + m_instances[index - 1].InitParamNum : static_cast<u32>(m_init_params.size());
 
     // Execution param
+    std::map<u32, bool> inherited;
+    if (parent >= 0) {
+        inherited = extract_instance(static_cast<u32>(parent), false).FlowExecution;
+    }
+
     std::map<u32, bool> execution;
     for (const auto& flow : m_flows) {
         if (flow.Type == FlowType::PROCESS) {
-            const auto it = data.FlowExecution.find(flow.ID);
-            execution[flow.ID] = it == data.FlowExecution.end() || it->second;
+            // A flow that animates an instance always runs it
+            const auto& known = data.FlowExecution.contains(flow.ID) ? data.FlowExecution : inherited;
+            const auto it = known.find(flow.ID);
+            execution[flow.ID] = data.FlowParams.contains(flow.ID) || it == known.end() || it->second;
         }
     }
 
@@ -957,6 +965,7 @@ GUIInsertResult GUIFile::insert_instance_tree(s32 parent, s32 before, const GUII
     }
 
     update_indices();
+    update_flow_frame_counts();
     update_root_instances();
     return result;
 }
@@ -1007,5 +1016,27 @@ void GUIFile::erase_instance_tree(u32 instance_index) {
     }
 
     update_indices();
+    update_flow_frame_counts();
     update_root_instances();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Flows
+// ---------------------------------------------------------------------------------------------------------------------
+
+void GUIFile::update_flow_frame_counts() {
+    if (is_mhgu()) {
+        return; // not known to be true there
+    }
+
+    for (auto& process : m_flow_processes) {
+        u32 last = 0;
+        for (const auto& param : get_params(process)) {
+            for (u32 k = 0; k < param.ValueCount; ++k) {
+                last = std::max<u32>(last, m_keys.at(static_cast<size_t>(param.KeyIndex) + k).Data.Bitfield.Frame);
+            }
+        }
+
+        process.TotalFrameCount = last;
+    }
 }
