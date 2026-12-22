@@ -686,7 +686,7 @@ def _(files):
 
 class Tests:
     def __init__(self, args, out):
-        self.cli, self.chunk, self.out, self.args = args.cli, pathlib.Path(args.chunk), out, args
+        self.cli, self.chunk, self.out, self.args = str(pathlib.Path(args.cli).resolve()), pathlib.Path(args.chunk), out, args
         self.failures = []
         self.passed = 0
         self.paths = sorted((self.chunk / "ui").rglob("*.gui"))
