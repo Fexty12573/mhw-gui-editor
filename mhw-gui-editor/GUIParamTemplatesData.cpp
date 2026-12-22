@@ -122,11 +122,11 @@ constexpr GUIParamTemplate cGUIInstButtonGrid[] = {
     number("PosZ", 0.0f),
     number("SclX", 1.0f),
     number("SclY", 1.0f),
-    number("Rotation", 0.0f).only_2d(),
     number("SclZ", 1.0f).only_3d(),
     number("RotationX", 0.0f).only_3d(),
     number("RotationY", 0.0f).only_3d(),
     number("RotationZ", 0.0f).only_3d(),
+    number("Rotation", 0.0f).only_2d(),
     value(ParamType::INIT_INT, "ColorControl", 2),
     vector("ColorScale", 1.0f, 1.0f, 1.0f, 1.0f).when(GUIParamGroup::ColorControl, { 0 }),
     vector("AmbientColor", 0.0f, 0.0f, 0.0f, 0.0f).when(GUIParamGroup::ColorControl, { 0 }),
@@ -1312,4 +1312,42 @@ std::optional<std::span<const GUIParamTemplate>> get_param_templates(ObjectType 
     case ObjectType::cGUIObjTextureSet: return cGUIObjTextureSet;
     default: return std::nullopt;
     }
+}
+
+std::span<const ObjectType> get_template_types() {
+    static constexpr ObjectType TYPES[] = {
+        ObjectType::cGUIInstAnimation,
+        ObjectType::cGUIInstAutoAnimation,
+        ObjectType::cGUIInstButtonGrid,
+        ObjectType::cGUIInstButtonGridLink,
+        ObjectType::cGUIInstButtonList,
+        ObjectType::cGUIInstButtonTree,
+        ObjectType::cGUIInstChangeNumInput,
+        ObjectType::cGUIInstColorPallet,
+        ObjectType::cGUIInstCursor,
+        ObjectType::cGUIInstFreeCursor,
+        ObjectType::cGUIInstGauge,
+        ObjectType::cGUIInstInput,
+        ObjectType::cGUIInstItemGrid,
+        ObjectType::cGUIInstNull,
+        ObjectType::cGUIInstScissorMask,
+        ObjectType::cGUIInstScrollBar,
+        ObjectType::cGUIInstSlider,
+        ObjectType::cGUIObjChildAnimationRoot,
+        ObjectType::cGUIObjColorAdjust,
+        ObjectType::cGUIObjEffect,
+        ObjectType::cGUIObjHitRect,
+        ObjectType::cGUIObjMaterial,
+        ObjectType::cGUIObjMessage,
+        ObjectType::cGUIObjNull,
+        ObjectType::cGUIObjPolygon,
+        ObjectType::cGUIObjRoot,
+        ObjectType::cGUIObjScissorMask,
+        ObjectType::cGUIObjSizeAdjustMessage,
+        ObjectType::cGUIObjText,
+        ObjectType::cGUIObjTexture,
+        ObjectType::cGUIObjTextureSet,
+    };
+
+    return TYPES;
 }
