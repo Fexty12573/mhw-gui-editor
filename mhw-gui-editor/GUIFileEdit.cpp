@@ -21,6 +21,7 @@
 //    exactly if one of them overrides it (param or init param with the same name). All other init params have Use = 0.
 //  - The execution params are the last params of the file, one per instance (in no particular order) from
 //    header.instanceParamEntryStartIndex on. They have one key per PROCESS flow, Frame = flow ID, ascending.
+//  - The instances are sorted by ID.
 //  - header.instanceID / flowID are greater than every instance / flow ID (the next ID to hand out).
 //  - The vertices of a cGUIObjTextureSet are its own: DataNum * 6 - 2 pairs of vector4 from VertexIndex (in pairs) on.
 // The same is true for MHGU files, except for the vertices.
@@ -784,6 +785,51 @@ GUIInsertResult GUIFile::insert_animation_tree(const GUIAnimationData& data) {
     return { index, { { data.Animation.ID, m_animations[index].ID } } };
 }
 
+u32 GUIFile::append_sequence(u32 animation_index, GUISequence sequence) {
+    check_index(animation_index, m_animations.size(), "animation");
+
+    const auto anim = m_animations[animation_index];
+    const auto index = anim.SequenceIndex + anim.SequenceNum;
+    if (index > m_sequences.size()) {
+        throw std::runtime_error("The sequences of animation '" + anim.Name + "' are out of range (corrupt file?)");
+    }
+
+    for (auto i = anim.SequenceIndex; i < index; ++i) {
+        if (m_sequences[i].ID == sequence.ID || m_sequences[i].Name == sequence.Name) {
+            throw std::runtime_error("Animation '" + anim.Name + "' has a sequence " + std::to_string(m_sequences[i].ID) + " '" + m_sequences[i].Name + "' already");
+        }
+    }
+
+    if (anim.SequenceNum == UINT16_MAX) {
+        throw std::runtime_error("The animation has too many sequences (65535)");
+    }
+
+    for (u32 i = 0; i < anim.ObjectNum; ++i) {
+        auto& object = m_objects.at(anim.RootObjectIndex + i);
+        const auto first = object.ObjectSequenceIndex;
+
+        GUIObjectSequence empty{};
+        if (anim.SequenceNum > 0) {
+            const auto& previous = m_obj_sequences.at(first + anim.SequenceNum - 1);
+            empty.InitParamIndex = previous.InitParamIndex + previous.InitParamNum;
+            empty.ParamIndex = previous.ParamIndex + previous.ParamNum;
+        }
+
+        splice_object_sequences(first + anim.SequenceNum, 0, { empty });
+        object.ObjectSequenceIndex = first; // moves if the animation didn't have a sequence yet
+    }
+
+    const Shift shift(index, 0, 1);
+    splice(m_sequences, index, 0, { std::move(sequence) });
+    for (auto& a : m_animations) shift(a.SequenceIndex);
+
+    m_animations[animation_index].SequenceIndex = anim.SequenceIndex;
+    ++m_animations[animation_index].SequenceNum;
+
+    update_indices();
+    return index;
+}
+
 void GUIFile::erase_animation_tree(u32 animation_index) {
     check_index(animation_index, m_animations.size(), "animation");
 
@@ -891,8 +937,9 @@ GUIInsertResult GUIFile::insert_instance_tree(s32 parent, s32 before, const GUII
         used_ids.insert(i.ID);
     }
 
+    // The table is sorted by ID in all files of the game, new instances are at its end
     auto instance = data.Instance;
-    if (instance.ID == 0 || instance.ID == NONE || used_ids.contains(instance.ID)) {
+    if (instance.ID == 0 || instance.ID == NONE || (!used_ids.empty() && instance.ID <= *used_ids.rbegin())) {
         instance.ID = std::max(m_instance_id, used_ids.empty() ? 1 : *used_ids.rbegin() + 1);
     }
 

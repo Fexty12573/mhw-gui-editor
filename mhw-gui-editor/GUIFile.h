@@ -126,6 +126,10 @@ public:
 		return is_mhgu() ? m_header_mhgu.instExeParamOffset : static_cast<u32>(m_header.instanceParamEntryStartIndex);
 	}
 
+	// Adds a sequence at the end of an animation, with an empty object sequence for every object. Its ID and name have to be new
+	// in the animation. Returns its position in the sequence table.
+	u32 append_sequence(u32 animation_index, GUISequence sequence);
+
 	// Sets what an object says about its object sequences: AnimateParamNum (sum of their ParamNum), the Use flag of its init params
 	// (set if one of them has a param or init param with that name) and the counts of its animation. insert_*_tree() does this on
 	// its own, call it after splice_params() / splice_init_params() on an object or its object sequences.
