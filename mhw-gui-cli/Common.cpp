@@ -128,6 +128,7 @@ void save_result(const GUIFile& file, const argparse::ArgumentParser& command, c
     {
         BinaryWriter writer(output);
         file.save_to(writer, get_save_settings(command));
+        writer.finish();
     }
 
     result["output"] = std::filesystem::absolute(output).generic_string();

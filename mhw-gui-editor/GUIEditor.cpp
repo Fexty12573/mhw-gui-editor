@@ -75,27 +75,33 @@ void GUIEditor::save_file() {
         return;
     }
 
-    BinaryWriter writer(m_file_path);
-    m_file.save_to(writer, m_owner->get_settings());
-
-    ImGuiToast toast(ImGuiToastType_Success);
-    toast.set_title("Saved");
-    toast.set_type(ImGuiToastType_Success);
-    toast.set_content("Successfully saved file to %s", m_file_path.string().c_str());
-    ImGui::InsertNotification(toast);
+    write_file(m_file_path);
 }
 
 void GUIEditor::save_file_as(const std::filesystem::path& path) {
-    BinaryWriter writer(path);
+    if (write_file(path)) {
+        m_file_path = path;
+    }
+}
 
-    m_file.save_to(writer, m_owner->get_settings());
-    m_file_path = path;
+bool GUIEditor::write_file(const std::filesystem::path& path) {
+    try {
+        BinaryWriter writer(path);
+        m_file.save_to(writer, m_owner->get_settings());
+        writer.finish();
+    } catch (const std::exception& e) {
+        ImGuiToast toast(ImGuiToastType_Error);
+        toast.set_title("Not saved");
+        toast.set_content("%s", e.what());
+        ImGui::InsertNotification(toast);
+        return false;
+    }
 
     ImGuiToast toast(ImGuiToastType_Success);
     toast.set_title("Saved");
-    toast.set_type(ImGuiToastType_Success);
-    toast.set_content("Successfully saved file to %s", m_file_path.string().c_str());
+    toast.set_content("Successfully saved file to %s", path.string().c_str());
     ImGui::InsertNotification(toast);
+    return true;
 }
 
 void GUIEditor::render_object_editor() {

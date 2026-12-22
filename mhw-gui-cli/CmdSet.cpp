@@ -333,6 +333,7 @@ int run_roundtrip(const argparse::ArgumentParser& command) {
     {
         BinaryWriter writer(output);
         file->save_to(writer, settings);
+        writer.finish();
     }
 
     struct Cleanup {

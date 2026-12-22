@@ -1,50 +1,83 @@
 #include "pch.h"
 #include "BinaryReader.h"
 
-BinaryReader::BinaryReader(const std::string& path) : m_file(path, std::ios::binary) {
-	if (!m_file.is_open()) {
-		throw std::runtime_error("Failed to open file: " + path);
+#include <algorithm>
+#include <fstream>
+
+BinaryReader::BinaryReader(const std::string& path) : BinaryReader(std::filesystem::path(path)) {
+}
+
+BinaryReader::BinaryReader(const std::filesystem::path& path) {
+	std::ifstream file(path, std::ios::binary | std::ios::ate);
+	if (!file.is_open()) {
+		throw std::runtime_error("Failed to open file: " + path.string());
 	}
 
-	m_file.seekg(0, std::ios::end);
-	m_size = m_file.tellg();
-	m_file.seekg(0, std::ios::beg);
+	m_data.resize(static_cast<size_t>(file.tellg()));
+	file.seekg(0, std::ios::beg);
+	if (!m_data.empty() && !file.read(m_data.data(), static_cast<std::streamsize>(m_data.size()))) {
+		throw std::runtime_error("Failed to read file: " + path.string());
+	}
+}
+
+void BinaryReader::set_state(std::ios_base::iostate state) {
+	m_state |= state;
 
 #ifdef _DEBUG
-	m_file.exceptions(m_file.exceptions() | std::ios::failbit | std::ios::badbit);
+	if (fail()) {
+		throw std::ios_base::failure("Read outside of the file");
+	}
 #endif
 }
 
-BinaryReader::BinaryReader(const std::filesystem::path& path) : m_file(path, std::ios::binary) {
-	if (!m_file.is_open()) {
-        throw std::runtime_error("Failed to open file: " + path.string());
+void BinaryReader::read_raw(void* out, size_t size) {
+	if (fail()) {
+		return;
 	}
 
-	m_file.seekg(0, std::ios::end);
-	m_size = m_file.tellg();
-	m_file.seekg(0, std::ios::beg);
+	if (m_position > static_cast<std::streamoff>(m_data.size()) || size > m_data.size() - static_cast<size_t>(m_position)) {
+		set_state(std::ios_base::eofbit | std::ios_base::failbit);
+		return;
+	}
 
-#ifdef _DEBUG
-	m_file.exceptions(m_file.exceptions() | std::ios::failbit | std::ios::badbit);
-#endif
+	if (size != 0) {
+		std::memcpy(out, m_data.data() + m_position, size);
+		m_position += static_cast<std::streamoff>(size);
+	}
 }
 
 std::string BinaryReader::read_string(std::streamsize length) {
 	std::string result;
 	result.resize(length + 1); // +1 for null terminator
-	m_file.read(result.data(), length);
+	read_raw(result.data(), static_cast<size_t>(length));
 	return result;
 }
 
 std::string BinaryReader::read_string() {
-	std::string result;
-	std::getline(m_file, result, '\0');
+	if (fail()) {
+		return {};
+	}
 
-	return result;
+	if (m_position >= static_cast<std::streamoff>(m_data.size())) {
+		set_state(std::ios_base::eofbit | std::ios_base::failbit);
+		return {};
+	}
+
+	const auto begin = m_data.begin() + m_position;
+	const auto end = std::find(begin, m_data.end(), '\0');
+	m_position = end - m_data.begin();
+
+	if (end == m_data.end()) {
+		set_state(std::ios_base::eofbit);
+	} else {
+		++m_position;
+	}
+
+	return { begin, end };
 }
 
 void BinaryReader::read_bytes(std::span<uint8_t> buffer) {
-	m_file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+	read_raw(buffer.data(), buffer.size());
 }
 
 std::string BinaryReader::abs_offset_read_string(std::streamsize length, std::streamoff offset, bool restore_position) {
@@ -100,37 +133,47 @@ std::string BinaryReader::rel_offset_read_string(std::streamoff offset, bool res
 }
 
 void BinaryReader::seek_absolute(std::streamoff offset) {
-	m_file.seekg(offset, std::ios::beg);
+	m_state &= ~std::ios_base::eofbit;
+	if (fail()) {
+		return;
+	}
+
+	if (offset < 0) {
+		set_state(std::ios_base::failbit);
+		return;
+	}
+
+	m_position = offset;
 }
 
 void BinaryReader::seek_relative(std::streamoff offset) {
-	m_file.seekg(offset, std::ios::cur);
+	seek_absolute(m_position + offset);
 }
 
 std::streampos BinaryReader::tell() {
-	return m_file.tellg();
+	return fail() ? std::streamoff{ -1 } : m_position;
 }
 
 size_t BinaryReader::size() const noexcept {
-	return m_size;
+	return m_data.size();
 }
 
 std::ios_base::iostate BinaryReader::state() const noexcept {
-	return m_file.rdstate();
+	return m_state;
 }
 
 bool BinaryReader::good() const noexcept {
-    return m_file.good();
+    return m_state == std::ios_base::goodbit;
 }
 
 bool BinaryReader::eof() const noexcept {
-    return m_file.eof();
+    return (m_state & std::ios_base::eofbit) != 0;
 }
 
 bool BinaryReader::fail() const noexcept {
-    return m_file.fail();
+    return (m_state & (std::ios_base::failbit | std::ios_base::badbit)) != 0;
 }
 
 bool BinaryReader::bad() const noexcept {
-    return m_file.bad();
+    return (m_state & std::ios_base::badbit) != 0;
 }

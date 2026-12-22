@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cstring>
 #include <filesystem>
-#include <fstream>
+#include <ios>
 #include <string>
 #include <span>
+#include <vector>
 
+// Reads the whole file into memory first, the formats are read with a lot of jumps between tables. Like with a stream, everything after
+// a failed read fails too, the values are 0 then.
 class BinaryReader {
 public:
 	explicit BinaryReader(const std::string& path);
@@ -16,8 +20,8 @@ public:
 
 	template<typename T>
 	[[nodiscard]] T read() {
-		T value;
-		m_file.read(reinterpret_cast<char*>(&value), sizeof(T));
+		T value{};
+		read_raw(&value, sizeof(T));
 		return value;
 	}
 
@@ -83,7 +87,11 @@ public:
     [[nodiscard]] bool bad() const noexcept;
 
 private:
-	std::ifstream m_file;
-	size_t m_size;
+	void read_raw(void* out, size_t size);
+	void set_state(std::ios_base::iostate state);
+
+	std::vector<char> m_data;
+	std::streamoff m_position = 0;
+	std::ios_base::iostate m_state = std::ios_base::goodbit;
 };
 
