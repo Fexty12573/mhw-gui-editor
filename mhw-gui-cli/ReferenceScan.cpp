@@ -26,10 +26,10 @@ constexpr InstanceParam INSTANCE_PARAMS[] = {
     { "PrevArrowInstID", false },
     { "SyncCursorID", false },
     { "SyncListID", false },
-    { "CursorID", true }, // 2 of 61 dangle (ui/common/slider.gui)
 };
 
 // INT params of instances that are the ID of an object in the animation the instance `Player` (another param) plays, itself if empty
+// (ChildNewMarkId looks like one of them, but none of its 5 values is an object of that animation. What it is is unknown)
 struct ObjectParam {
     std::string_view Name;
     std::string_view Player;
@@ -39,7 +39,7 @@ struct ObjectParam {
 constexpr ObjectParam OBJECT_PARAMS[] = {
     { "ChildAnimCursorEffectID", "", false },
     { "ChildItemGridId", "", false },
-    { "ChildNewMarkId", "", true }, // all 5 dangle
+    { "CursorID", "", true }, // 1 of 61 dangles
     { "GaugeID", "", true }, // 1 of 5 dangles (ui/hud/hud_gauge.gui)
     { "MsgMaxNumObjID", "MsgInstID", false },
     { "MsgNumObjID", "MsgInstID", false },

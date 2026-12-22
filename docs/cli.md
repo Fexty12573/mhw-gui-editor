@@ -226,7 +226,7 @@ The checks, with how often they strike in the 303 files of the game (`--chunk` g
 | `sequence-missing` | error | a sequence ID that the child animation of an object doesn't have | 0 |
 | `instance-missing` | error | an instance ID that the file doesn't have | 0 |
 | `object-missing` | error | an object ID that the animation doesn't have | 0 |
-| `reference-dangling` | warning | a missing sequence / instance / object where files of the game have missing ones, too | 19 in 9 files |
+| `reference-dangling` | warning | a missing sequence / instance / object where files of the game have missing ones, too | 13 in 7 files |
 | `animation-cycle` | error | an animation that contains itself as child animation | 0 |
 
 **Other files (the ones that need files only with `--chunk` / `--native`)**

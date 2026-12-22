@@ -779,14 +779,13 @@ class Tests:
         self.check(code == 4 and any(p["code"] == "animation-cycle" and p["place"] == f"object:{index}" for p in result["files"][0]["problems"]), f"cycle over two files: {code} {result}")
 
     def command_line(self):
-        warns = self.chunk / "ui/common/slider.gui"
+        warns = self.chunk / "ui/common/page_tab.gui"
         code, result, _ = self.run("validate", warns)
-        self.check(code == 0 and result["warnings"] > 0 and result["files"][0]["codes"].get("reference-dangling", 0) > 0, "slider.gui has warnings")
+        self.check(code == 0 and result["warnings"] > 0 and result["files"][0]["codes"].get("key-after-end", 0) > 0, "page_tab.gui has warnings")
         code, result, _ = self.run("validate", warns, "--strict")
         self.check(code == 4 and not result["ok"] and not result["files"][0]["ok"], "--strict counts warnings")
 
-        many = self.chunk / "ui/common/page_tab.gui"
-        code, result, _ = self.run("validate", many, "--limit", 2)
+        code, result, _ = self.run("validate", warns, "--limit", 2)
         file = result["files"][0]
         shown = collections.Counter(p["code"] for p in file["problems"])
         self.check(max(shown.values()) == 2 and file["codes"]["key-after-end"] == 12 and sum(file["codes"].values()) == len(file["problems"]) + file["omitted"], "--limit")
@@ -833,7 +832,7 @@ class Tests:
             code, result, stderr = self.run("validate", *(j[0] for j in jobs[start:start + 100]), "--limit", 3)
             self.check(code in (0, 4) and result and len(result["files"]) == len(jobs[start:start + 100]), f"fuzz {start}: validate crashed or hung, exit code {code}, {stderr[-300:]}")
             for file, (path, source, _) in zip(result["files"] if result else [], jobs[start:start + 100]):
-                unreadable = {"file": file["file"], "problems": file["problems"]} if any("can't be read" in p["message"] for p in file["problems"]) else None
+                unreadable = {"file": file["file"], "problems": file["problems"]} if any(p["message"].startswith("The file can't be read:") for p in file["problems"]) else None
                 self.check(not unreadable, f"the loader threw although the layout is fine: {unreadable}")
 
         def others(job):
