@@ -42,12 +42,26 @@ constexpr float FILTER_STEP = 0.0025f;
 // 3D files whose content reaches further than this (in units) aren't made for that camera, their units are pixels
 constexpr float MAX_WORLD_SIZE = 100.0f;
 
-// ImGui's own pixel shader with the parts of the engine's one that it lacks
+// ImGui's own pixel shader with the parts of the engine's ones that it lacks (GUI2D, GUI2DNoiseAndFade and GUI2DIcon in
+// system/shader/ShaderPackage.sdf). The engine calculates in linear space, but the picture and the textures here are sRGB.
 constexpr char PIXEL_SHADER[] = R"(
 cbuffer Constants : register(b0) {
-    float3 Ambient;
+    float3 Scale;
     float Saturation;
-    float4 UseMask;
+    float3 Ambient;
+    float UseMask;
+
+    float4 UV;              // left, top, right, bottom. Materials get the position in the quad (0 .. 1) as texture coordinates.
+    float4 UV2;
+    float4 NoiseOffset;     // NAF Noise UV, NAF Noise UV Bias
+    float4 NoiseAndFade;    // NAF Noise Brightness, NAF Noise Alpha, NAF Fade Blend Rate, NAF Fade Alpha
+    float4 FadeColor;
+    float4 NoiseColor;      // Icon ...
+    float4 EmissiveColor;
+    float4 SpecularColor;
+    float4 LightColor;
+    float3 LightDir;
+    float Material;         // 0 = none, otherwise ShaderType
 };
 
 struct Input {
@@ -59,24 +73,105 @@ struct Input {
 SamplerState Sampler0 : register(s0);
 Texture2D Texture0 : register(t0);
 Texture2D Mask : register(t1);
+Texture2D FadeMap : register(t2);
+Texture2D NoiseMap : register(t3);
+Texture2D NormalMap : register(t4);
+Texture2D EmissiveMap : register(t5);
+Texture2D EdgeMap : register(t6);
+
+float3 to_linear(float3 c) { return pow(max(c, 0), 2.2); }
+float3 to_srgb(float3 c) { return pow(max(c, 0), 1.0 / 2.2); }
+
+// Simplex noise, the well-known one by Ian McEwan and Stefan Gustavson without its factor of 42
+float4 permute(float4 x) { x = (x * 34 + 1) * x; return x - floor(x / 289) * 289; }
+
+float get_noise(float3 v) {
+    float3 i = floor(v + dot(v, 1.0 / 3));
+    float3 x0 = v - i + dot(i, 1.0 / 6);
+    float3 g = step(x0.yzx, x0.xyz);
+    float3 l = 1 - g;
+    float3 i1 = min(g.xyz, l.zxy);
+    float3 i2 = max(g.xyz, l.zxy);
+    float3 x1 = x0 - i1 + 1.0 / 6;
+    float3 x2 = x0 - i2 + 1.0 / 3;
+    float3 x3 = x0 - 0.5;
+
+    i -= floor(i / 289) * 289;
+    float4 p = permute(permute(permute(i.z + float4(0, i1.z, i2.z, 1)) + i.y + float4(0, i1.y, i2.y, 1)) + i.x + float4(0, i1.x, i2.x, 1));
+
+    float4 j = p - 49 * floor(p / 49);
+    float4 x_ = floor(j / 7);
+    float4 y_ = j - 7 * x_;
+    float4 x = x_ * (2.0 / 7) - 13.0 / 14;
+    float4 y = y_ * (2.0 / 7) - 13.0 / 14;
+    float4 h = 1 - abs(x) - abs(y);
+
+    float4 b0 = float4(x.xy, y.xy);
+    float4 b1 = float4(x.zw, y.zw);
+    float4 s0 = floor(b0) * 2 + 1;
+    float4 s1 = floor(b1) * 2 + 1;
+    float4 sh = -step(h, 0);
+    float4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+    float4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+
+    float3 p0 = float3(a0.xy, h.x), p1 = float3(a0.zw, h.y), p2 = float3(a1.xy, h.z), p3 = float3(a1.zw, h.w);
+    float4 norm = 1.79284291400159 - 0.85373472095314 * float4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3));
+    float4 m = max(0.6 - float4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0);
+    m *= m;
+    return dot(m * m, float4(dot(p0 * norm.x, x0), dot(p1 * norm.y, x1), dot(p2 * norm.z, x2), dot(p3 * norm.w, x3)));
+}
 
 float4 main(Input input) : SV_Target {
-    float4 color = input.Color * Texture0.Sample(Sampler0, input.UV);
-    color.rgb += Ambient;
-    color.rgb = saturate(lerp(color.rgb, dot(color.rgb, float3(0.299, 0.587, 0.114)), Saturation));
+    float2 uv = input.UV;
+    float2 uv2 = 0;
+    if (Material > 0) {
+        uv = lerp(UV.xy, UV.zw, input.UV);
+        uv2 = lerp(UV2.xy, UV2.zw, input.UV);
+    }
 
-    if (UseMask.x > 0) {
+    float4 color = input.Color * Texture0.Sample(Sampler0, uv);
+    float3 result = to_linear(color.rgb);
+
+    if (Material == 2) {
+        // Noise and fade: visible where the fade texture is below NAF Fade Alpha, glowing at the border
+        result *= 1 + NoiseAndFade.y * (NoiseAndFade.x * get_noise(float3(uv + NoiseOffset.xy, NoiseOffset.z) * NoiseOffset.w) - 1);
+
+        float fade = to_linear(FadeMap.Sample(Sampler0, uv2).rgb).r;
+        if (NoiseAndFade.z > 0) {
+            result += FadeColor.rgb * (1 - smoothstep(0, 1, (NoiseAndFade.w - fade) / NoiseAndFade.z));
+        }
+
+        color.a *= (fade <= NoiseAndFade.w ? 1 : 0) * FadeColor.a;
+    } else if (Material == 3) {
+        // Icon: the edge texture replaces the shared noise / emissive / normal textures where it is opaque
+        float4 edge = EdgeMap.Sample(Sampler0, uv);
+        edge.rgb = to_linear(edge.rgb);
+        float3 noise = lerp(to_linear(NoiseMap.Sample(Sampler0, uv2).rgb) * NoiseColor.rgb * NoiseColor.a, edge.rgb, edge.a);
+        float3 emissive = lerp(to_linear(EmissiveMap.Sample(Sampler0, uv2).rgb) * EmissiveColor.rgb * EmissiveColor.a, edge.rgb, edge.a);
+        float3 normal = lerp(NormalMap.Sample(Sampler0, uv2).xyz, edge.rgb, edge.a);
+
+        float diffuse = saturate(dot(normal, LightDir));
+        float specular = pow(saturate(dot(normal, normalize(LightDir + float3(0, 0, 1)))), 20) * diffuse;
+        result = result * noise * diffuse * LightColor.rgb + specular * SpecularColor.rgb * LightColor.rgb + emissive;
+    }
+
+    result = result * Scale + to_linear(Ambient);
+    result = lerp(result, dot(result, float3(0.2989, 0.5866, 0.1145)), Saturation);
+    color.rgb = to_srgb(result);
+
+    if (UseMask > 0) {
         color.a *= Mask.Load(int3(input.Position.xy, 0)).a;
     }
 
-    return color;
+    return saturate(color);
 }
 )";
 
-struct ShaderConstants {
-    float Ambient[3];
-    float Saturation;
-    float UseMask[4];
+// "Icon", "NAF" and "GBuffer" params of a cGUIObjMaterial belong to one of these each, see 0x14233d980
+enum class MaterialShader : u32 {
+    NOISE_AND_FADE = 2,
+    ICON = 3,
+    GBUFFER = 4,
 };
 
 struct CornerColors {
@@ -119,8 +214,9 @@ ImVec4 to_vec4(const vector4& v) {
     return { v.x, v.y, v.z, v.w };
 }
 
+// Only the alpha of the tint, its RGB (which can be above 1) is up to the shader
 ImU32 to_color(const ImVec4& color, const ImVec4& tint) {
-    return ImGui::ColorConvertFloat4ToU32({ color.x * tint.x, color.y * tint.y, color.z * tint.z, color.w * tint.w });
+    return ImGui::ColorConvertFloat4ToU32({ color.x, color.y, color.z, color.w * tint.w });
 }
 
 // "Rotation" and "RotationZ" are the same property, in degrees (3D objects only have the latter)
@@ -232,6 +328,19 @@ LocalRect get_control_point_rect(u32 control_point, ImVec2 size) {
     const float y0 = vertical == 1 ? -size.y * 0.5f : vertical == 2 ? -size.y : 0.0f;
 
     return { x0, y0, x0 + size.x, y0 + size.y };
+}
+
+// Texture rects are in texels, the vertex shader multiplies them with InvSize. That is 1 / size of the .tex file, while Width and Height
+// are the size of a part of it in a few files (common_menu\tex\menu00_ID: 512 of 1024).
+ImVec2 get_texture_scale(const GUITexture* texture) {
+    if (!texture) {
+        return { 1, 1 };
+    }
+
+    return {
+        texture->InvSize.x > 0.0f ? 1.0f / texture->InvSize.x : std::max(static_cast<float>(texture->Width), 1.0f),
+        texture->InvSize.y > 0.0f ? 1.0f / texture->InvSize.y : std::max(static_cast<float>(texture->Height), 1.0f)
+    };
 }
 
 // The corner colours are set by the params in file order (cGUIObjPolygon::setVertexColor*, 0x142345590 and friends)
@@ -368,7 +477,7 @@ void apply_color_control(const PropertyList& props, PreviewContext& ctx) {
             ctx.Ambient = ctx.Ambient + ctx.Tint * to_vec4(*ambient);
         }
 
-        // ColorScale is a 0..1 multiplier (it is excluded from the 0..255 colour normalization)
+        // ColorScale is a multiplier in linear space (it is excluded from the 0..255 colour normalization)
         if (const auto scale = props.get_vector("ColorScale")) {
             ctx.Tint = ctx.Tint * to_vec4(*scale);
         }
@@ -467,6 +576,10 @@ void PreviewRenderState::apply() {
 
         if (Mask) {
             Context->PSSetShaderResources(1, 1, Mask->GetAddressOf());
+        }
+
+        if (!Textures.empty()) {
+            Context->PSSetShaderResources(2, static_cast<UINT>(Textures.size()), Textures.data());
         }
     }
 }
@@ -585,13 +698,30 @@ GUIPreviewRenderer::GUIPreviewRenderer(GUIFile& file, ID3D11Device* device, ID3D
     : m_file(file), m_device(device), m_context(context) {
 }
 
-PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx) {
+// An empty texture for materials that lack one, color is 0xAABBGGRR
+ID3D11ShaderResourceView* GUIPreviewRenderer::get_color_texture(u32 color) {
+    auto& view = m_color_textures[color];
+    if (!view) {
+        const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 1, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE);
+        const D3D11_SUBRESOURCE_DATA data = { .pSysMem = &color, .SysMemPitch = sizeof color };
+
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        if (FAILED(m_device->CreateTexture2D(&desc, &data, &texture)) || FAILED(m_device->CreateShaderResourceView(texture.Get(), nullptr, &view))) {
+            throw std::runtime_error("Could not create a texture for the preview");
+        }
+    }
+
+    return view.Get();
+}
+
+PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx, const PreviewMaterial* material) {
     D3D11_BLEND_DESC blend_desc{};
     const bool override_blend = make_blend_desc(blend, blend_desc);
     const bool override_sampler = sampler != SamplerMode::WrapLinear; // ImGui's own sampler is linear + wrap
 
     const bool has_ambient = ctx.Ambient.x != 0.0f || ctx.Ambient.y != 0.0f || ctx.Ambient.z != 0.0f;
-    const bool override_shader = has_ambient || ctx.Saturation != 0.0f || ctx.Mask >= 0;
+    const bool has_scale = ctx.Tint.x != 1.0f || ctx.Tint.y != 1.0f || ctx.Tint.z != 1.0f;
+    const bool override_shader = has_ambient || has_scale || ctx.Saturation != 0.0f || ctx.Mask >= 0 || material;
 
     if (!override_blend && !override_sampler && !override_shader) {
         return nullptr;
@@ -600,7 +730,8 @@ PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, Bl
     const RenderStateKey key = {
         .Sampler = sampler,
         .Blend = override_blend ? static_cast<u32>(blend) : 0u,
-        .Color = { ctx.Ambient.x, ctx.Ambient.y, ctx.Ambient.z, ctx.Saturation },
+        .Color = { ctx.Tint.x, ctx.Tint.y, ctx.Tint.z, ctx.Saturation, ctx.Ambient.x, ctx.Ambient.y, ctx.Ambient.z, ctx.Mask >= 0 ? 1.0f : 0.0f },
+        .Material = material ? *material : PreviewMaterial{},
         .Mask = ctx.Mask,
     };
 
@@ -633,23 +764,24 @@ PreviewRenderState* GUIPreviewRenderer::get_render_state(SamplerMode sampler, Bl
             }
         }
 
-        const ShaderConstants constants = {
-            .Ambient = { ctx.Ambient.x, ctx.Ambient.y, ctx.Ambient.z },
-            .Saturation = ctx.Saturation,
-            .UseMask = { ctx.Mask >= 0 ? 1.0f : 0.0f },
-        };
+        std::array<float, std::tuple_size_v<decltype(key.Color)> + std::tuple_size_v<decltype(key.Material.Constants)>> constants;
+        std::ranges::copy(key.Material.Constants, std::ranges::copy(key.Color, constants.begin()).out);
 
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof constants;
         desc.Usage = D3D11_USAGE_IMMUTABLE;
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 
-        const D3D11_SUBRESOURCE_DATA data = { .pSysMem = &constants };
+        const D3D11_SUBRESOURCE_DATA data = { .pSysMem = constants.data() };
         if (FAILED(m_device->CreateBuffer(&desc, &data, &state->Constants))) {
             throw std::runtime_error("Could not create a constant buffer for the preview");
         }
 
         state->Shader = m_shader;
+        if (material) {
+            state->Textures.assign(material->Textures.begin(), material->Textures.end());
+        }
+
         state->Mask = ctx.Mask >= 0 ? std::addressof(get_mask(ctx.Mask).View) : nullptr;
     }
 
@@ -818,7 +950,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
     PreviewStats::Bounds mask_bounds;
 
     // Draws the vertices with the object's sampler / blend state. A missing texture is outlined instead.
-    const auto submit = [&](const std::vector<PreviewVertex>& vertices, const GUITexture* texture) {
+    const auto submit = [&](const std::vector<PreviewVertex>& vertices, const GUITexture* texture, const PreviewMaterial* material = nullptr) {
         if (vertices.size() < 4) {
             return;
         }
@@ -869,7 +1001,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
             }
         }
 
-        const auto state = get_render_state(sampler, blend, state_ctx);
+        const auto state = get_render_state(sampler, blend, state_ctx, material);
 
         if (state) {
             draw_list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
@@ -924,8 +1056,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
             }
         }
 
-        const float texture_width = texture ? static_cast<float>(texture->Width) : 1.0f;
-        const float texture_height = texture ? static_cast<float>(texture->Height) : 1.0f;
+        const auto [texture_width, texture_height] = get_texture_scale(texture);
 
         // mTextureRect = (left, top, right, bottom) in texture pixels
         float rect_l = 0.0f, rect_t = 0.0f, rect_r = texture_width, rect_b = texture_height;
@@ -1031,6 +1162,98 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
         submit(vertices, texture);
     } break;
 
+    case ObjectType::cGUIObjMaterial: {
+        // See 0x14233d980: one quad with two texture rects, the shader decides which of the params are used
+        const auto shader = static_cast<MaterialShader>(props.get_u32("ShaderType", 2));
+        const char* const main_texture = shader == MaterialShader::ICON ? "Icon Albedo Texture"
+            : shader == MaterialShader::GBUFFER ? "GBuffer Albedo Texture" : "NAF Albedo Texture";
+
+        const auto size = props.get_vector("Size");
+        const auto texture = find_texture(main_texture);
+        if (!size || size->x == 0.0f || size->y == 0.0f || !texture || texture->Width == 0 || texture->Height == 0) {
+            break;
+        }
+
+        const auto rect = get_control_point_rect(props.get_u32("ControlPoint", 0), { size->x, size->y });
+        if (m_measuring) {
+            measure_rect(rect);
+            break;
+        }
+
+        const auto find_material_texture = [&](std::string_view name, u32 default_color) -> ID3D11ShaderResourceView* {
+            const auto other = find_texture(name);
+            if (other && !other->RenderTexture.is_valid()) {
+                m_stats.MissingTextures.emplace(&file, other->ID);
+            }
+
+            return other && other->RenderTexture.is_valid() ? other->RenderTexture.get_view().Get() : get_color_texture(default_color);
+        };
+
+        const auto read = [&](std::string_view name, const ImVec4& default_value) {
+            const auto value = props.get_vector(name);
+            return value ? to_vec4(*value) : default_value;
+        };
+
+        // These are factors in linear space, 1 = white. They were divided by 255 when reading because of their name.
+        const auto read_color = [&](std::string_view name) {
+            const auto value = props.get_vector(name);
+            return value ? to_vec4(*value) * ImVec4{ 255, 255, 255, 255 } : ImVec4{ 1, 1, 1, 1 };
+        };
+
+        // Texture rects in pixels of their texture, linear samplers get half a texel of distance
+        const auto read_uv = [&](std::string_view name, const GUITexture* source) {
+            auto uv = read(name, {});
+            if (props.get_u32("SamplerState", 0) < 2) {
+                const float inset_x = uv.z < uv.x ? -0.5f : 0.5f;
+                const float inset_y = uv.w < uv.y ? -0.5f : 0.5f;
+                uv = { uv.x + inset_x, uv.y + inset_y, uv.z - inset_x, uv.w - inset_y };
+            }
+
+            const auto [width, height] = get_texture_scale(source);
+            return ImVec4{ uv.x / width, uv.y / height, uv.z / width, uv.w / height };
+        };
+
+        PreviewMaterial material;
+        size_t position = 0;
+        const auto add = [&](const ImVec4& value) {
+            for (const float component : { value.x, value.y, value.z, value.w }) {
+                material.Constants[position++] = component;
+            }
+        };
+
+        const auto noise_offset = read("NAF Noise UV", {});
+        const auto light = read("Icon Light Dir", { 0.707107f, 0.707107f, 0, 0 });
+
+        add(read_uv("UV", texture));
+        add(read_uv("UV2", find_texture(shader == MaterialShader::ICON ? "Icon Noise Texture" : "NAF Fade Texture")));
+        add({ noise_offset.x, noise_offset.y, noise_offset.z, props.get_float("NAF Noise UV Bias", 5.0f) });
+        add({ props.get_float("NAF Noise Brightness", 42.0f), props.get_float("NAF Noise Alpha", 0.5f),
+            props.get_float("NAF Fade Blend Rate", 0.1f), props.get_float("NAF Fade Alpha", 1.0f) });
+        add(read_color("NAF Fade Color"));
+        add(read_color("Icon Noise Color"));
+        add(read_color("Icon Emissive Color"));
+        add(read_color("Icon Specular Color"));
+        add(read_color("Icon Light Color"));
+        add({ light.x, light.y, light.z, static_cast<float>(shader) });
+
+        // The defaults are the ones of 0x1425a57c0 and 0x1425a56f0
+        constexpr u32 WHITE = 0xFFFFFFFF, BLACK = 0, FLAT_NORMAL = 0xFFFF8080;
+        material.Textures.fill(get_color_texture(BLACK));
+        if (shader == MaterialShader::NOISE_AND_FADE) {
+            material.Textures[0] = find_material_texture("NAF Fade Texture", WHITE);
+        } else if (shader == MaterialShader::ICON) {
+            material.Textures[1] = find_material_texture("Icon Noise Texture", WHITE);
+            material.Textures[2] = find_material_texture("Icon Normal Texture", FLAT_NORMAL);
+            material.Textures[3] = find_material_texture("Icon Emissive Texture", BLACK);
+            material.Textures[4] = find_material_texture("Icon Edge Texture", BLACK);
+        } else {
+            ++m_stats.Approximations["Material lit by the scene (drawn without lighting)"];
+        }
+
+        add_rect_quad(vertices, m_projection, ctx, rect.X0, rect.Y0, rect.X1, rect.Y1, { 0, 0 }, { 1, 1 }, read_corner_colors(props));
+        submit(vertices, texture, &material);
+    } break;
+
     case ObjectType::cGUIObjTextureSet: {
         // The geometry lives in the file's vertex buffer, see "cGUIObjTextureSet" in docs/mhw-gui-preview-notes.md:
         // the engine vertex is 2 x vector4 (position, texel), a quad is 4 strip vertices followed by 2 degenerate ones
@@ -1047,6 +1270,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
             break; // corrupt / unexpected data
         }
 
+        const auto [texture_width, texture_height] = get_texture_scale(texture);
         const auto colors = read_corner_colors(props); // a single tint, all corners are equal for this type
         const auto color = to_color(colors.LT, ctx.Tint);
 
@@ -1065,7 +1289,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
 
                 vertices.push_back({
                     m_projection.project(ctx.World.apply({ position.x, position.y, 0.0f })),
-                    { texel.x / static_cast<float>(texture->Width), texel.y / static_cast<float>(texture->Height) },
+                    { texel.x / texture_width, texel.y / texture_height },
                     color
                 });
             }
@@ -1137,7 +1361,7 @@ void GUIPreviewRenderer::draw_object(const Scope& scope, const GUIObject& obj, c
         break; // nothing to see
 
     default:
-        // Effect, Material, ... draw nothing (yet) but still have children
+        // Effects are particles (.efx), which aren't drawn. They can still have children.
         is_mask = false;
         ++m_stats.UnsupportedObjects[obj.Type];
         break;
@@ -1215,7 +1439,7 @@ void GUIPreviewRenderer::draw_text(const GUIFile& file, const GUIObject& obj, co
     const ImVec2 unit = { font_size->x / static_cast<float>(pixels) * squeeze, font_size->y / static_cast<float>(pixels) }; // of a pixel of a letter
 
     const auto blend = static_cast<BlendState>(props.get_u32("BlendState", 0));
-    const auto state = get_render_state(SamplerMode::ClampLinear, blend, ctx);
+    const auto state = get_render_state(SamplerMode::ClampLinear, blend, ctx, nullptr);
 
     const auto draw_layer = [&](const PreviewTextStyle& style, const ImVec4& color, ImVec2 offset) {
         const auto packed_color = to_color(color, ctx.Tint);
@@ -1302,7 +1526,9 @@ void GUIPreviewRenderer::draw_text(const GUIFile& file, const GUIObject& obj, co
     if (info.Area.Valid) {
         extend_bounds(ctx, info.Area.Min);
         extend_bounds(ctx, info.Area.Max);
-        info.Color = info.Color * ctx.Tint;
+        // ColorScale is linear
+        const auto scale = [](float value, float factor) { return value * std::pow(std::max(factor, 0.0f), 1.0f / 2.2f); };
+        info.Color = { scale(info.Color.x, ctx.Tint.x), scale(info.Color.y, ctx.Tint.y), scale(info.Color.z, ctx.Tint.z), info.Color.w * ctx.Tint.w };
         m_stats.Texts.push_back(std::move(info));
     }
 }

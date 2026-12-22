@@ -230,6 +230,48 @@ u32 find_process_flow(const GUIFile& file, const std::string& id_or_name) {
     return *named;
 }
 
+// "a, b, c", cut off after the first few
+std::string join(const std::vector<std::string>& names) {
+    constexpr size_t MAX_NAMES = 12;
+
+    std::string result;
+    for (size_t i = 0; i < std::min(names.size(), MAX_NAMES); ++i) {
+        result += (i == 0 ? "" : ", ") + names[i];
+    }
+
+    return names.size() > MAX_NAMES ? result + ", ..." : result;
+}
+
+std::string list_animations(const GUIFile& file) {
+    std::vector<std::string> names;
+    for (const auto& animation : file.animations()) {
+        names.push_back(animation.Name);
+    }
+
+    return join(names);
+}
+
+// The other states of a window that shows nothing
+std::string list_states(const GUIFile& file, const PreviewStats& stats) {
+    std::vector<std::string> flows, sequences;
+    for (const auto& flow : file.flows()) {
+        if (flow.Type == FlowType::PROCESS) {
+            flows.push_back(flow.Name);
+        }
+    }
+
+    for (const auto& info : stats.Instances) {
+        for (u32 i = 0; info.File == &file && i < info.Animation->SequenceNum; ++i) {
+            const auto& sequence = file.sequences()[info.Animation->SequenceIndex + i];
+            if (sequence.ID != info.SequenceId) {
+                sequences.push_back(file.instances()[info.Index].Name + "=" + sequence.Name);
+            }
+        }
+    }
+
+    return "flows " + join(flows) + "; sequences " + (sequences.empty() ? "none" : join(sequences));
+}
+
 PreviewWindowOptions get_window_options(const argparse::ArgumentParser& command, GUIFile& file) {
     PreviewWindowOptions options;
 
@@ -428,7 +470,7 @@ int run_render(const argparse::ArgumentParser& command) {
     const auto output = std::filesystem::path(command.get<std::string>("--output"));
 
     json renders = json::array();
-    for (const auto& target : targets) {
+    for (auto target : targets) {
         const auto draw = [&](ImVec2 draw_offset, float draw_scale) {
             return gfx.render(clear_color, [&](ImDrawList* draw_list) {
                 if (checker) {
@@ -445,6 +487,20 @@ int run_render(const argparse::ArgumentParser& command) {
                 }
             });
         };
+
+        // Some files are only collections of animations for others, their window is empty. Unless it was asked for, the first animation
+        // says more about such a file.
+        const bool is_default = window && !command.get<bool>("--window") && !target.Instance && window_options.Flows.empty()
+            && window_options.Sequences.empty() && window_options.FixFrames.empty() && !frame;
+
+        if (is_default && !file->animations().empty()) {
+            (void)draw(offset, scale);
+            if (renderer.get_stats().Instances.empty()) {
+                target.Animation = &file->animations().front();
+                warnings.push_back("No instance of this window plays an animation, so the first animation was rendered. Use --window for the "
+                    "(empty) window or --animation for the others: " + list_animations(*file));
+            }
+        }
 
         ImVec2 final_offset = offset;
         float final_scale = scale;
@@ -529,6 +585,13 @@ int run_render(const argparse::ArgumentParser& command) {
             if (std::ranges::none_of(renderer.get_stats().Texts, [&](const auto& t) { return t.Object->Name == name; })) {
                 warnings.push_back("--text " + name + ": no text object with this name was drawn");
             }
+        }
+
+        if (renderer.get_stats().Quads == 0) {
+            warnings.push_back(target.Animation
+                ? "Animation '" + target.Animation->Name + "' shows nothing in this state. Try --sequence (see the info command)."
+                : "The window shows nothing in this state, the game changes it when it is needed. Try --frame, --flow or --sequence: "
+                    + list_states(*file, renderer.get_stats()));
         }
 
         entry["stats"] = stats_to_json(renderer.get_stats(), library);

@@ -66,7 +66,7 @@ struct PreviewProjection {
 // State handed down from an object to its children, and from an instance to its animation and its children
 struct PreviewContext {
 	PreviewTransform World = {};		// object -> view space
-	ImVec4 Tint = { 1, 1, 1, 1 };		// accumulated ColorScale
+	ImVec4 Tint = { 1, 1, 1, 1 };		// accumulated ColorScale, RGB is for linear colours
 	ImVec4 Ambient = { 0, 0, 0, 0 };	// accumulated AmbientColor, added after the tint
 	float Saturation = 0.0f;			// -1 .. 1, 0 = unchanged, 1 = grey
 	int Depth = 0;						// nesting depth, guards against corrupt (looping) object trees
@@ -78,15 +78,24 @@ struct PreviewContext {
 	ImVec2 ClipMax = { 0, 0 };
 };
 
+// What the shader of a cGUIObjMaterial needs besides the main texture, in the order of the shader in GUIPreview.cpp
+struct PreviewMaterial {
+	std::array<float, 40> Constants = {};
+	std::array<ID3D11ShaderResourceView*, 5> Textures = {};
+
+	auto operator<=>(const PreviewMaterial&) const = default;
+};
+
 // Pipeline state override for a run of preview draw calls. Instances are owned by the GUIPreviewRenderer and live as
 // long as it does, so ImDrawList callbacks can safely point at them. apply() / restore() are executed from ImDrawList callbacks.
 struct PreviewRenderState {
 	ID3D11DeviceContext* Context = nullptr;
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> Sampler;	// override, null = keep current
 	Microsoft::WRL::ComPtr<ID3D11BlendState> Blend;		// override, null = keep current
-	Microsoft::WRL::ComPtr<ID3D11PixelShader> Shader;	// override, null = keep current. For ambient colour, saturation and masks
+	Microsoft::WRL::ComPtr<ID3D11PixelShader> Shader;	// override, null = keep current. For colour control, masks and materials
 	Microsoft::WRL::ComPtr<ID3D11Buffer> Constants;		// of the shader
 	const Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>* Mask = nullptr; // the mask only exists once it was drawn
+	std::vector<ID3D11ShaderResourceView*> Textures;	// of materials, from slot 2 on
 
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> SavedSampler;
 	Microsoft::WRL::ComPtr<ID3D11BlendState> SavedBlend;
@@ -246,7 +255,8 @@ private:
 	template<class F> [[nodiscard]] float measure(F&& draw);
 	void measure_sequence(const GUIFile& file, const GUIObject& obj, const PropertyList& props, const AnimationPlayback& playback, float speed);
 
-	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx);
+	[[nodiscard]] PreviewRenderState* get_render_state(SamplerMode sampler, BlendState blend, const PreviewContext& ctx, const PreviewMaterial* material);
+	[[nodiscard]] ID3D11ShaderResourceView* get_color_texture(u32 color);
 	[[nodiscard]] PreviewMask& get_mask(int index);
 	void begin_mask(const PreviewContext& ctx, bool add);
 	void end_mask(const PreviewContext& ctx);
@@ -257,7 +267,8 @@ private:
 	struct RenderStateKey {
 		SamplerMode Sampler;
 		u32 Blend; // 0 = ImGui's default
-		std::array<float, 4> Color; // ambient colour, saturation
+		std::array<float, 8> Color; // the first constants of the shader
+		PreviewMaterial Material;
 		int Mask;
 
 		auto operator<=>(const RenderStateKey&) const = default;
@@ -288,6 +299,7 @@ private:
 	float m_measured_size = 0.0f;	// largest distance from the origin, for 3D files
 
 	Microsoft::WRL::ComPtr<ID3D11PixelShader> m_shader;
+	std::map<u32, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> m_color_textures;
 	std::map<SamplerMode, std::unique_ptr<Sampler>> m_samplers;
 	std::map<RenderStateKey, std::unique_ptr<PreviewRenderState>> m_render_states;
 	std::vector<std::unique_ptr<PreviewMask>> m_masks; // by nesting level
