@@ -520,4 +520,46 @@ void update_flow_lengths(GUIFile& file, json& changes) {
     }
 }
 
+// ---- quads ----
+
+std::array<float, 4> parse_four(const std::string& text, const std::string& context, const char* what) {
+    const auto numbers = parse_floats(text, context);
+    if (numbers.size() != 4) {
+        throw std::runtime_error(context + ": " + what);
+    }
+
+    return { numbers[0], numbers[1], numbers[2], numbers[3] };
+}
+
+GUIRect parse_rect(const std::string& text, const std::string& context) {
+    const auto n = parse_four(text, context, "a rect needs 4 comma separated numbers: left,top,right,bottom");
+    return { n[0], n[1], n[2], n[3] };
+}
+
+GUIRect parse_pixels(const std::string& text, const std::string& context) {
+    const auto [x, y, w, h] = parse_four(text, context, "the pixels need 4 comma separated numbers: x,y,width,height (negative size = mirrored)");
+    if (w == 0.0f || h == 0.0f) {
+        throw std::runtime_error(context + ": width and height of the pixels can't be 0");
+    }
+
+    const auto edges = [](float start, float size) {
+        const auto first = start + 0.5f;
+        const auto last = start + std::abs(size) - 0.5f;
+        return size > 0.0f ? std::pair(first, last) : std::pair(last, first);
+    };
+
+    const auto [left, right] = edges(x, w);
+    const auto [top, bottom] = edges(y, h);
+    return { left, top, right, bottom };
+}
+
+GUIQuad parse_new_quad(const std::string& text, const std::string& context) {
+    const auto at = text.find('@');
+    if (at == std::string::npos) {
+        throw std::runtime_error(context + ": a new quad is <left,top,right,bottom>@<x,y,width,height of the pixels>, e.g. 0,0,64,64@128,0,64,64");
+    }
+
+    return { parse_rect(text.substr(0, at), context), parse_pixels(text.substr(at + 1), context) };
+}
+
 } // namespace cli

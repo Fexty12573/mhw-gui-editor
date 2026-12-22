@@ -320,38 +320,6 @@ std::string resource_path(const Assignment& a) {
 
 // ---- quads of cGUIObjTextureSet ----
 
-std::array<float, 4> parse_four(const std::string& text, const std::string& context, const char* what) {
-    const auto numbers = parse_floats(text, context);
-    if (numbers.size() != 4) {
-        throw std::runtime_error(context + ": " + what);
-    }
-
-    return { numbers[0], numbers[1], numbers[2], numbers[3] };
-}
-
-GUIRect parse_rect(const std::string& text, const std::string& context) {
-    const auto n = parse_four(text, context, "a rect needs 4 comma separated numbers: left,top,right,bottom");
-    return { n[0], n[1], n[2], n[3] };
-}
-
-// Pixels x, y, width, height -> centers of the outermost texels. A negative size mirrors the picture.
-GUIRect parse_pixels(const std::string& text, const std::string& context) {
-    const auto [x, y, w, h] = parse_four(text, context, "the pixels need 4 comma separated numbers: x,y,width,height (negative size = mirrored)");
-    if (w == 0.0f || h == 0.0f) {
-        throw std::runtime_error(context + ": width and height of the pixels can't be 0");
-    }
-
-    const auto edges = [](float start, float size) {
-        const auto first = start + 0.5f;
-        const auto last = start + std::abs(size) - 0.5f;
-        return size > 0.0f ? std::pair(first, last) : std::pair(last, first);
-    };
-
-    const auto [left, right] = edges(x, w);
-    const auto [top, bottom] = edges(y, h);
-    return { left, top, right, bottom };
-}
-
 std::vector<GUIQuad> quads_of(const GUIFile& file, const Assignment& a) {
     if (a.Index >= file.objects().size()) {
         throw std::runtime_error(a.Text + ": there are only " + std::to_string(file.objects().size()) + " object entries");
@@ -398,25 +366,18 @@ void assign_quad(Edit& edit, const Assignment& a) {
 
 // --add object:12.quad=0,0,64,64@128,0,64,64 or quad:3=... to insert it in front of quad 3
 void add_quad(Edit& edit, const Assignment& a) {
-    const auto usage = a.Text + ": a new quad is <left,top,right,bottom>@<x,y,width,height of the pixels>, e.g. object:9.quad=0,0,64,64@128,0,64,64";
-
     auto quads = quads_of(edit.File, a);
     auto index = static_cast<u32>(quads.size());
     if (a.Param != "quad") {
         const auto [position, field] = parse_quad(a, quads.size() + 1);
         if (!field.empty()) {
-            throw std::runtime_error(usage);
+            throw std::runtime_error(a.Text + ": a new quad is added with quad=... or quad:<n>=..., not with one of its fields");
         }
 
         index = position;
     }
 
-    const auto at = a.Value.find('@');
-    if (at == std::string::npos) {
-        throw std::runtime_error(usage);
-    }
-
-    const GUIQuad quad = { parse_rect(a.Value.substr(0, at), a.Text), parse_pixels(a.Value.substr(at + 1), a.Text) };
+    const auto quad = parse_new_quad(a.Value, a.Text);
     quads.insert(quads.begin() + index, quad);
     edit.File.set_quads(a.Index, quads);
     edit.add(target_of(a), "quad:" + std::to_string(index), "QUAD", nullptr, quad_to_json(quad), "added");

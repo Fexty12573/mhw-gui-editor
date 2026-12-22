@@ -175,7 +175,7 @@ def build_window(cli, directory, chunk, is_3d):
         if t == 'Texture':
             extra = [f'Texture={texture["id"]}']
         elif t == 'TextureSet':
-            extra = [f'Texture={texture["id"]}', '--quad', '-10,-20,30,40,0,0,64,32', '--quad=50,0,90,40,64,32,0,0', '--quad', '0,0,1,1,0,0,8,8']
+            extra = [f'Texture={texture["id"]}', '--quad', '-10,-20,30,40@0,0,64,32', '--quad=50,0,90,40@0,0,-64,-32', '--quad', '0,0,1,1@0,0,8,8']
         elif t == 'ChildAnimationRoot':
             extra = ['--child-animation', 'child']
         made, d = add('object', '--type', 'cGUIObj' + t, '--name', t, '--animation', 'main', *extra)
@@ -190,9 +190,9 @@ def build_window(cli, directory, chunk, is_3d):
             v = cli.ok('dump', f, '-s', 'vertices', '--compact')['vertices']
             y = -1 if is_3d else 1
             check(len(v) == (3 * 6 - 2) * 2, 'number of vertices')
-            check(v[0][:2] == [-10, -20 * y] and v[6][:2] == [30, 40 * y] and v[1] == [.5 / 512, .5 / 256, 0, 0] and
-                  v[7] == [63.5 / 512, 31.5 / 256, 1, 1] and v[8:10] == v[6:8] and v[10:12] == v[12:14], f'vertices {v[:14]}')
-            check(v[13][:2] == [63.5 / 512, 31.5 / 256] and v[19][:2] == [.5 / 512, .5 / 256], 'flipped quad')
+            check(v[0][:2] == [-10, -20 * y] and v[6][:2] == [30, 40 * y] and v[1] == [.5, .5, 0, 0] and
+                  v[7] == [63.5, 31.5, 1, 1] and v[8:10] == v[6:8] and v[10:12] == v[12:14], f'vertices {v[:14]}')
+            check(v[13][:2] == [63.5, 31.5] and v[19][:2] == [.5, .5], 'flipped quad')
 
     # Every instance type the CLI knows
     message = cli.run('add', f, 'instance', '--type', '?', '--name', 'x', '--dry-run').stderr
@@ -277,7 +277,7 @@ def test_errors(cli, directory, chunk):
         ('assigned twice', [*obj, 'cGUIObjNull', '--parent', 0, 'PosX=1', 'PosX=2']),
         ('together', [*obj, 'cGUIObjPolygon', '--parent', 0, 'VertexColor=1,2,3,4', 'VertexColorLB=1,2,3,4']),
         ('ColorControl', [*inst, 'cGUIInstNull', 'ColorControl=SCALING', 'Saturation=1']),
-        ('needs a texture', [*obj, 'cGUIObjTextureSet', '--parent', 0, '--quad', '0,0,1,1,0,0,1,1']),
+        ('needs a texture', [*obj, 'cGUIObjTextureSet', '--parent', 0, '--quad', '0,0,1,1@0,0,1,1']),
         ('at least one --quad', [*obj, 'cGUIObjTextureSet', '--parent', 0]),
         ('needs --child-animation', [*obj, 'cGUIObjChildAnimationRoot', '--parent', 0]),
         ('contain itself', [*obj, 'cGUIObjChildAnimationRoot', '--animation', 'child', '--child-animation', 'main']),
@@ -367,7 +367,7 @@ def test_clone(cli, directory, chunk):
         ['object', '--type', 'cGUIObjPolygon', '--name', 'bar', '--animation', 'main'],                          # 1, ID 2
         ['object', '--type', 'cGUIObjNull', '--name', 'end', '--animation', 'main'],                             # 2, ID 3
         ['texture', '--path', 'ui/a', '--size', '16x16'],
-        ['object', '--type', 'cGUIObjTextureSet', '--name', 'set', '--animation', 'main', '--quad', '-1,-1,1,1,0,0,16,16', '--id', 40, 'Texture=1'],
+        ['object', '--type', 'cGUIObjTextureSet', '--name', 'set', '--animation', 'main', '--quad', '-1,-1,1,1@0,0,16,16', '--id', 40, 'Texture=1'],
     ]:
         cli.ok('add', f, *args, '--in-place')
 

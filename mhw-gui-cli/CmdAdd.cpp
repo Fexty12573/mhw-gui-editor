@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Commands.h"
+#include "Edit.h"
 #include "Json.h"
 #include "Structure.h"
 #include "TextureFile.h"
@@ -107,69 +108,6 @@ json params_to_json(const std::vector<GUIInitParam>& params) {
 // object
 // ---------------------------------------------------------------------------------------------------------------------
 
-struct Quad {
-    float X0, Y0, X1, Y1; // position of the corners in the object
-    float U0, V0, U1, V1; // texels
-};
-
-Quad parse_quad(const std::string& text) {
-    const auto n = parse_floats(text, "--quad " + text);
-    if (n.size() != 8) {
-        throw std::runtime_error("--quad " + text + ": expected 8 comma separated numbers: left,top,right,bottom of the quad, then "
-            "left,top,right,bottom of the texture in texels");
-    }
-
-    return { n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] };
-}
-
-// The extend data of a cGUIObjTextureSet: the vertices of its quads as one triangle strip and once more their corners
-void set_quads(GUIObjectData& data, const std::vector<Quad>& quads, const GUITexture* texture, bool is_3d) {
-    const float width = texture && texture->Width > 0 ? texture->Width : 1.0f;
-    const float height = texture && texture->Height > 0 ? texture->Height : 1.0f;
-
-    const auto add_vertex = [&](float x, float y, float u, float v, float corner_u, float corner_v) {
-        data.Vertices.push_back({ { x, is_3d ? -y : y, 0.0f, 0.0f } });
-        data.Vertices.push_back({ { u / width, v / height, corner_u, corner_v } });
-    };
-
-    const auto repeat_vertex = [&](size_t vertex) {
-        const auto position = data.Vertices[vertex * 2];
-        const auto uv = data.Vertices[vertex * 2 + 1];
-        data.Vertices.push_back(position);
-        data.Vertices.push_back(uv);
-    };
-
-    auto& extend = data.Object.ExtendData;
-    extend.TextureSet.DataNum = static_cast<u32>(quads.size());
-    extend.TextureSet.Data[0] = quads.front().X0;
-    extend.TextureSet.Data[1] = quads.front().Y0;
-
-    for (size_t i = 0; i < quads.size(); ++i) {
-        const auto& q = quads[i];
-        if (i > 0) {
-            // Two degenerate vertices between the quads: the last one again and the next one in advance
-            repeat_vertex(data.Vertices.size() / 2 - 1);
-        }
-
-        // Half a texel is left out at every edge, whatever direction the texture has in the quad
-        const float du = q.U1 >= q.U0 ? 0.5f : -0.5f;
-        const float dv = q.V1 >= q.V0 ? 0.5f : -0.5f;
-        const float u0 = q.U0 + du, u1 = q.U1 - du, v0 = q.V0 + dv, v1 = q.V1 - dv;
-        if (i > 0) {
-            add_vertex(q.X0, q.Y0, u0, v0, 0.0f, 0.0f);
-        }
-
-        add_vertex(q.X0, q.Y0, u0, v0, 0.0f, 0.0f);
-        add_vertex(q.X1, q.Y0, u1, v0, 1.0f, 0.0f);
-        add_vertex(q.X0, q.Y1, u0, v1, 0.0f, 1.0f);
-        add_vertex(q.X1, q.Y1, u1, v1, 1.0f, 1.0f);
-
-        // Right and bottom, then left and top of the next one
-        const bool last = i + 1 == quads.size();
-        extend.UVs.push_back({ q.X1, q.Y1, last ? 0.0f : quads[i + 1].X0, last ? 0.0f : quads[i + 1].Y0 });
-    }
-}
-
 const GUITexture* find_texture(const GUIFile& file, std::vector<GUIInitParam>& params) {
     const auto param = find_param(params, "Texture");
     const auto it = std::ranges::find_if(file.textures(), [&](const GUITexture& t) { return param && t.ID == param->Value32; });
@@ -244,22 +182,21 @@ void add_object(GUIFile& file, const argparse::ArgumentParser& command, json& re
 
     // Extend data
     const auto quads = command.get<std::vector<std::string>>("--quad");
+    std::vector<GUIQuad> parsed_quads;
     if (type == ObjectType::cGUIObjTextureSet) {
         if (quads.empty()) {
-            throw std::runtime_error("A cGUIObjTextureSet needs at least one --quad left,top,right,bottom,texLeft,texTop,texRight,texBottom");
+            throw std::runtime_error("A cGUIObjTextureSet needs at least one --quad left,top,right,bottom@x,y,width,height (position@pixels of the texture)");
         }
 
         if (!texture) {
-            throw std::runtime_error("A cGUIObjTextureSet needs a texture (Texture=<ID>), the vertices depend on its size");
+            throw std::runtime_error("A cGUIObjTextureSet needs a texture (Texture=<ID>)");
         }
 
-        std::vector<Quad> parsed;
         for (const auto& text : quads) {
-            parsed.push_back(parse_quad(text));
+            parsed_quads.push_back(parse_new_quad(text, "--quad " + text));
         }
 
         data.Object.ExtendDataOffset = 0; // "has extend data", the writer sets the real one
-        set_quads(data, parsed, texture, file.is_3d());
     } else if (!quads.empty()) {
         throw std::runtime_error("Only a cGUIObjTextureSet has quads (--quad)");
     }
@@ -320,6 +257,10 @@ void add_object(GUIFile& file, const argparse::ArgumentParser& command, json& re
 
     const auto old_references = find_dangling_references(file);
     const auto index = file.insert_object_tree(static_cast<u32>(parent), before, data).Index;
+    if (!parsed_quads.empty()) {
+        file.set_quads(index, parsed_quads);
+    }
+
     warn_about_missing(warnings, old_references, file, "object:" + std::to_string(index));
 
     result.update(entry_to_json(file.objects(), index));
@@ -599,8 +540,8 @@ Command make_add_command() {
     parser->add_argument("--child-animation").metavar("ID|NAME").help("cGUIObjChildAnimationRoot: the animation to show");
     parser->add_argument("--resource").metavar("ID").help("cGUIObjChildAnimationRoot: the child animation is the one of this resource (another .gui file)");
     // remaining() lets the values start with a minus, nargs(1) makes it take only one
-    parser->add_argument("--quad").metavar("X0,Y0,X1,Y1,U0,V0,U1,V1")
-        .help("cGUIObjTextureSet: a quad with its texture rect in texels, can be repeated")
+    parser->add_argument("--quad").metavar("L,T,R,B@X,Y,W,H")
+        .help("cGUIObjTextureSet: a quad, <left,top,right,bottom>@<x,y,width,height of the pixels> like in the set command, can be repeated")
         .remaining().nargs(1).append().default_value(std::vector<std::string>{});
     parser->add_argument("--flows").metavar("NAMES")
         .help("Instances: the PROCESS flows they run in, comma separated. Without it the same as the parent");

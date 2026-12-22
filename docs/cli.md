@@ -363,9 +363,8 @@ add <file> flow      --name NAME [--end CONDITION [--end-param N]] [--id ID]
   `Right`, `VertexColorUp` / `Down`, the corners `VertexColorLB` / `LT` / `RB` / `RT` or `VertexRGB` + `VertexAlpha`; for texts
   `FontStyleId` + `Alpha`, `Color` or `RGB` + `Alpha`.
 - `cGUIObjTexture`: with `Texture=<ID>` the texture rect is the whole texture and `Size` the size of the rect, unless assigned.
-- `cGUIObjTextureSet` needs `Texture=<ID>` and one or more `--quad left,top,right,bottom,texLeft,texTop,texRight,texBottom` (position in
-  the object, then texels; swap the texel sides to flip). The vertices are computed from the size in the texture table, so add the
-  texture with the right size first.
+- `cGUIObjTextureSet` needs `Texture=<ID>` and one or more `--quad left,top,right,bottom@x,y,width,height` (position in the object, then
+  pixels of the texture, a negative size mirrors; the same format as `set --add object:<i>.quad=...`).
 - `cGUIObjChildAnimationRoot` needs `--child-animation ID|NAME`, or `--child-animation ID --resource ID` for an animation of another file
   (its ID can't be checked). An animation can't contain itself.
 - Instances are placed below the start instance unless `--parent` says otherwise (`-1`: next to it). `--animation` sets `AnimationId`

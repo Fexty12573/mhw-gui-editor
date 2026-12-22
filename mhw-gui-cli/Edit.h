@@ -4,6 +4,7 @@
 
 #include "GUIParamTemplates.h"
 
+#include <array>
 #include <optional>
 #include <span>
 #include <string>
@@ -72,6 +73,17 @@ void assign_param_value(GUIParam& param, size_t index, const std::string& text, 
 
 // Whether params of this type are animated in the game's files
 [[nodiscard]] bool is_animatable(ParamType type);
+
+// ---- quads of cGUIObjTextureSet ----
+
+[[nodiscard]] std::array<float, 4> parse_four(const std::string& text, const std::string& context, const char* what);
+[[nodiscard]] GUIRect parse_rect(const std::string& text, const std::string& context); // left,top,right,bottom
+
+// Pixels x, y, width, height -> centers of the outermost texels. A negative size mirrors the picture.
+[[nodiscard]] GUIRect parse_pixels(const std::string& text, const std::string& context);
+
+// "0,0,64,64@128,0,64,64": the position rect and the pixels
+[[nodiscard]] GUIQuad parse_new_quad(const std::string& text, const std::string& context);
 
 // ---- lengths ----
 
